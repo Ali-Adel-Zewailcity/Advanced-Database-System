@@ -46,3 +46,9 @@ def test_decimal_is_exact():
 def test_schema_roundtrip_dict():
     s = schema()
     assert Schema.from_dict(s.to_dict()) == s
+
+
+def test_schema_has_no_table_name_and_equality_is_column_only():
+    s = schema()
+    assert not hasattr(s, "name")
+    assert Schema.from_dict(s.to_dict()) == s

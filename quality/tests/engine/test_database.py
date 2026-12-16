@@ -48,3 +48,11 @@ def test_policy_and_layout_are_configurable(dbfile):
         assert db.stats()["policy"] == "lru-k"
     with pytest.raises(ConfigError):
         Database(dbfile + "2", Config(replacement_policy="fifo"))
+
+
+def test_every_top_level_all_export_is_importable():
+    import coredb
+
+    assert all(hasattr(coredb, name) for name in coredb.__all__)
+    assert coredb.BPlusTree is not None
+    assert coredb.LSMTree is not None

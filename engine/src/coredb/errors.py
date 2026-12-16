@@ -43,21 +43,40 @@ class CatalogError(DBError):
 
 # Milestone 2 additions
 
-class IndexError(DBError):
-    """Index operation failure (duplicate key, unsupported key type, corrupt node)."""
+class IndexOperationError(DBError):
+    """An index operation was invalid (bad key, bad option, unsupported request)."""
+
+class DuplicateKeyError(IndexOperationError):
+    """A unique index already holds this key."""
+
+class KeyTooLargeError(IndexOperationError):
+    """An encoded index key exceeds the maximum key size."""
+
+class ObjectStoreError(DBError):
+    """An object store operation was invalid (bad reference, locked store, mode mismatch)."""
+
+class ObjectNotFoundError(ObjectStoreError):
+    """The reference names no stored object (never existed, deleted, or stale)."""
+
+class ObjectCorruptError(ObjectStoreError):
+    """A stored object is damaged (checksum, length or page chain does not match)."""
+
+class SecurityError(DBError):
+    """Invalid use of an encryption hook (bad key size, bad nonce)."""
+
+class DecryptionError(SecurityError):
+    """Wrong key, wrong object, or the stored data was changed."""
 
 
-class DuplicateKeyError(IndexError):
-    """Unique index constraint violation."""
+class MutationRecoveryError(DBError):
+    """A table mutation failed and its index state could not be fully recovered.
 
+    ``committed`` is True when the row mutation definitely committed, False when
+    it definitely rolled back, and None when the outcome is unknown. Callers that
+    maintain external references use this state to commit, undo, or conservatively
+    retain both old and new references until a database-wide recount.
+    """
 
-class ObjectStorageError(StorageError):
-    """Large object storage or retrieval failure."""
-
-
-class CryptoError(DBError):
-    """Encryption or decryption hook failure."""
-
-
-class QueryError(DBError):
-    """Invalid SQL-like query syntax or execution error."""
+    def __init__(self, message: str, *, committed: bool | None = None):
+        super().__init__(message)
+        self.committed = committed

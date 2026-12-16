@@ -1,24 +1,26 @@
-"""Indexing subsystem for coredb (B+ Tree, LSM Tree, Workload Index Manager)."""
-from .base import Index, IndexStats, RID, encode_key, decode_key
-from .Bplustree import BPlusTreeIndex
-from .LSMtree import LSMTreeIndex
-from .index_manager import (
-    IndexManager,
-    IndexSelectionPolicy,
-    SelectionDecision,
-    WorkloadProfile,
-)
+"""Indexes: order-preserving keys, B+ Tree, LSM Tree, workload-based selection, and the table wrapper that keeps indexes consistent with their rows."""
+from .base import Index, IndexStats
+from .btree import BPlusTree
+from .indexed_table import IndexedTable
+from .keys import KeyCodec, compare_storage, normalize_bound
+from .lsm import LSMTree
+from .manager import (IndexDef, IndexManager, IndexSelectionPolicy, ManagedIndex, RidCodec,
+                      SelectionDecision, WorkloadProfile)
 
 __all__ = [
     "Index",
     "IndexStats",
-    "RID",
-    "encode_key",
-    "decode_key",
-    "BPlusTreeIndex",
-    "LSMTreeIndex",
+    "BPlusTree",
+    "LSMTree",
+    "IndexedTable",
+    "KeyCodec",
+    "normalize_bound",
+    "compare_storage",
+    "IndexDef",
     "IndexManager",
     "IndexSelectionPolicy",
+    "ManagedIndex",
+    "RidCodec",
     "SelectionDecision",
-    "WorkloadProfile",
+    "WorkloadProfile"
 ]
