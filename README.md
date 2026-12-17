@@ -8,7 +8,7 @@ third-party dependencies.
 
 | # | Component | Purpose | Status |
 |---|---|---|---|
-| 1 | `engine/` (**coredb**) | The database system itself: storage, buffering, layouts, and everything built on them | In progress (storage engine done) |
+| 1 | `engine/` (**coredb**) | The database system itself: storage, buffering, layouts, object storage, encryption and indexes and everything built on them | In progress |
 | 2 | `applications/retail_on_coredb/` | Real-life Retail Orders application built on our own database | Planned |
 | 3 | `applications/retail_on_sqlalchemy/` | The same application built with conventional Python libraries (SQLAlchemy on the SQLite engine) | Planned |
 | 4 | `quality/` | Tests, benchmarks, analysis and reports covering all of the above | In progress |
@@ -51,9 +51,9 @@ Advanced-Database-System/
 │       │   ├── types.py, schema.py          column types and table schemas
 │       │   ├── codec.py                     row encoding for NSM
 │       │   └── store.py                     persistent table catalog
-│       ├── objects/                         object storage (planned)
-│       ├── security/                        encryption hooks (planned)
-│       ├── index/                           B+ Tree, LSM Tree, workload-based index selection (planned)
+│       ├── objects/                         object storage with reference counting
+│       ├── security/                        encryption hooks for object contents
+│       ├── index/                           B+ Tree, LSM Tree, indexed table and workload-based selection
 │       └── query/                           SQL-like query parsing and execution (planned)
 ├── examples/                                components 2 and 3 (planned)
 │   ├── retail_common/                       shared schema spec, seeded data generator, workloads
@@ -69,13 +69,16 @@ Advanced-Database-System/
     │   │   ├── test_types_codec.py
     │   │   ├── test_nsm.py
     │   │   ├── test_dsm.py
-    │   │   └── test_database.py
+    │   │   ├── test_database.py
+    │   │   ├── test_index_keys.py, test_btree.py, test_lsm.py
+    │   │   ├── test_index_manager.py, test_object_store.py, test_object_refs.py
+    │   │   └── test_security.py, test_index_benchmark.py
     │   └── examples/                        both retail apps return identical results (planned)
     ├── benchmarks/
     │   ├── harness.py                       timing, project-local temp workspace, result/figure output
     │   ├── replacement_policies/run.py      LRU / CLOCK / LRU-K / 2Q comparison
     │   ├── storage_layouts/run.py           row (NSM) vs column (DSM) comparison
-    │   ├── index_structures/run.py          B+ Tree vs LSM Tree (planned)
+    │   ├── index_structures/run.py          B+ Tree vs LSM Tree and workload calibration
     │   └── retail_applications/run.py       our database vs SQLAlchemy + SQLite (planned)
     ├── analysis/results/                    generated: raw data (*.json) and figures/*.png
     └── reports/                             written by hand from the results
@@ -125,6 +128,7 @@ cd quality
 python -m pytest --capture=sys                          # correctness tests
 python benchmarks/replacement_policies/run.py           # LRU / CLOCK / LRU-K / 2Q comparison
 python benchmarks/storage_layouts/run.py                # row (NSM) vs column (DSM) comparison
+python benchmarks/index_structures/run.py --stress      # B+ Tree / LSM Indexes
 ```
 
 * Tests mirror the engine: one file per module in `quality/tests/engine/`, including randomized tests that compare the engine with a plain Python model.
@@ -153,7 +157,7 @@ the other; each app's own README will give its run command when the app is added
 
 | If you add... | Put it in | Also update |
 |---|---|---|
-| A new engine capability (object storage, encryption hooks, indexes, SQL-like queries) | its own sub-package in `engine/src/coredb/` (`objects/`, `security/`, `index/`, `sql/`) | tests in `quality/tests/engine/`, a benchmark in `quality/benchmarks/`, `engine/README.md` |
+| A new engine capability (object storage, encryption hooks, indexes, SQL-like queries) | its own sub-package in `engine/src/coredb/` (`objects/`, `security/`, `index/`, `query/`) | tests in `quality/tests/engine/`, a benchmark in `quality/benchmarks/`, `engine/README.md` |
 | A graphical front end | `engine/gui/`, using only the engine's public API | its own README |
 | The retail app on our database | `examples/retail_on_coredb/` (may import only `coredb`) | `quality/tests/examples/` |
 | The retail app on SQLAlchemy | `examples/retail_on_sqlalchemy/` (may import only SQLAlchemy) | `quality/tests/examples/` |

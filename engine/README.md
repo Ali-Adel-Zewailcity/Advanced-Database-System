@@ -6,22 +6,25 @@ A relational database engine written from scratch in pure Python (no dependencie
 * **Buffer pool**: fixed-size hash table, pin counts, dirty tracking, write-on-evict, configurable frame count.
 * **Replacement policies**: LRU, CLOCK (second chance), LRU-K and 2Q, selectable in `Config` or switchable at runtime.
 * **Storage models**: NSM (slotted pages, record id = `(page, slot)`) and DSM (one page chain per column with a column header page).
+* **Indexes**: persistent B+ Tree and LSM Tree indexes, composite typed keys, indexed-table maintenance, and workload-based selection.
+* **Objects**: page-backed large-object storage with reference counting and optional encryption hooks.
+* **Security hooks**: optional encryption for object contents; applications can supply a vetted authenticated cipher.
 
 
 ## Code documentation
 
-Reference for every public name in `src/coredb/`, from the public API down to the storage layer.
+Authoritative code reference for the public packages, modules, classes, attributes, methods, functions, parameters, and return types implemented under `src/coredb/`.
 
 ---
 
 ### Package `coredb`
 
-Top-level package; re-exports the public API (`from coredb import Database, Config, Column`).
+Top-level package; re-exports the public API (`Database`, `Config`, `Column`, `Schema`, buffer/storage classes, index manager, object store and encryption hooks).
 
 | Global variable | Type | Description |
 |---|---|---|
 | `__version__` | str | Package version, `"0.1.0"`. |
-| `__all__` | List[str] | `Database`, `Config`, `auto_buffer_frames`, `Column`, `DataType`, `Schema`, `BufferPool`, `DiskManager`, `available_policies`, `__version__`. Every exception of `coredb.errors` is re-exported too. |
+| `__all__` | List[str] | `Database`, `Config`, `auto_buffer_frames`, `Column`, `DataType`, `Schema`, `BufferPool`, `DiskManager`, `available_policies`, `BPlusTree`, `LSMTree`, `IndexedTable`, `IndexManager`, `IndexSelectionPolicy`, `WorkloadProfile`, `ObjectStore`, the encryption-hook classes and `__version__`. Every exception of `coredb.errors` is re-exported too. |
 
 #### Module `coredb.config`
 
@@ -66,6 +69,15 @@ Exception hierarchy; catch `DBError` for any engine error.
 | `BufferPoolFullError` | `DBError` | Every frame is pinned, so nothing can be evicted. |
 | `SchemaError` | `DBError` | A row or schema violates the table definition. |
 | `CatalogError` | `DBError` | A table or layout name is unknown or duplicated. |
+| `IndexOperationError` | `DBError` | An index operation or option is invalid. |
+| `DuplicateKeyError` | `IndexOperationError` | A unique index already contains the key. |
+| `KeyTooLargeError` | `IndexOperationError` | An encoded index key exceeds its size limit. |
+| `MutationRecoveryError` | `DBError` | A table mutation and its index recovery both failed; `committed` indicates whether the row change is known to have committed, or is unknown. |
+| `ObjectStoreError` | `DBError` | An object reference/store operation is invalid or the encrypted store is locked. |
+| `ObjectNotFoundError` | `ObjectStoreError` | An object reference is missing or stale. |
+| `ObjectCorruptError` | `ObjectStoreError` | An object page chain or stored contents are corrupt. |
+| `SecurityError` | `DBError` | An encryption hook is used incorrectly. |
+| `DecryptionError` | `SecurityError` | The key, context or stored object authentication is invalid. |
 
 ---
 
@@ -77,27 +89,36 @@ The public facade. Exports `Database`.
 
 **Class `Database`**: one database file: its buffer pool, tables and statistics. Also a context manager (`with Database(...) as db`), which closes the file on exit.
 
-`Database(path: str, config: Optional[Config] = None)` opens the file (creating it if missing), validates the config and loads the table catalog. `Database.open(path, config=None)` is an alias.
+`Database(path: str, config: Optional[Config] = None, encryption: Optional[EncryptionHook] = None, index_policy: Optional[IndexSelectionPolicy] = None)` opens the file (creating it if missing), validates the configuration and loads the table catalog. `encryption` protects object contents; `index_policy` supplies the thresholds used by `create_index(kind="auto")`. `Database.open(path, config=None, encryption=None, index_policy=None)` is an equivalent class-level constructor.
 
 | Attribute | Type | Description |
 |---|---|---|
 | `config` | Config | The validated configuration. |
 | `disk` | DiskManager | Page-level file access. |
 | `pool` | BufferPool | The buffer pool all tables read and write through. |
+| `indexes` | IndexManager | Registry and lifecycle manager for the database indexes. |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `create_table` | `name: str`, `schema: Union[Schema, Sequence[Column]]`, `layout: Optional[str] = None` | StorageLayout | Creates a table; `layout` defaults to `config.default_layout`. `CatalogError` if the name exists. |
+| `create_table` | `name: str`, `schema: Union[Schema, Sequence[Column]]`, `layout: Optional[str] = None`, `object_columns: Optional[Sequence[str]] = None` | StorageLayout | Creates a table; `object_columns` declares VARCHAR/TEXT columns that store object references. |
 | `table` | `name: str` | StorageLayout | Opens an existing table. `CatalogError` if unknown. |
 | `drop_table` | `name: str` | None | Frees all of the table's pages and removes it from the catalog. |
 | `tables` | none | List[str] | Sorted table names. |
 | `layout_of` | `name: str` | str | `"nsm"` or `"dsm"`. |
 | `set_replacement_policy` | `name: str`, `**options` | None | Switches the policy at runtime; resident pages are kept. |
 | `replacement_policies` | none (static) | List[str] | Available policy names. |
-| `stats` | none | dict | `{"pool": PoolStats dict, "disk": IOStats dict, "policy": str, "frames": int, "pages": int}`. |
+| `create_index` | `table: str`, `columns: Union[str, Sequence[str]]`, `name: Optional[str] = None`, `kind: str = "auto"`, `unique: bool = False`, `workload: Optional[WorkloadProfile] = None`, `**options` | str | Creates and populates a B+ Tree, LSM Tree or automatically selected index. Unique indexes use B+ Trees. |
+| `drop_index` | `name: str` | None | Drops an index and its storage. |
+| `index_info` | `table: Optional[str] = None` | `List[dict]` | Returns index definitions, selection decisions and statistics, optionally filtered to one table. |
+| `objects` | property | ObjectStore | Lazily opens the database's object store. |
+| `object_columns` | `table: str` | `List[str]` | Returns declared object-reference columns. |
+| `recount_objects` | none | dict | Recomputes object reference counts from table contents and frees unreferenced objects. |
+| `stats` | none | dict | Pool/disk counters, replacement policy, frames/pages, index statistics and object counters. |
 | `reset_stats` | none | None | Zeroes the pool and disk counters. |
 | `checkpoint` | none | None | Persists table metadata, writes every dirty page and syncs the file. |
 | `close` | none | None | Checkpoints and closes the file; safe to call twice. |
+| `__enter__` | none | Database | Returns the database for use in a `with` statement. |
+| `__exit__` | `*exc` | None | Closes the database when leaving a `with` statement. |
 
 ---
 
@@ -111,7 +132,7 @@ Files, pages and table layouts. Exports `DiskManager`, `IOStats`, `INVALID_PAGE_
 |---|---|---|
 | `INVALID_PAGE_ID` | int | `0xFFFFFFFF`: the "no page" marker (page ids are unsigned 32-bit). |
 
-**Class `PageType`** (`IntEnum`): page-kind codes `FREE=0`, `NSM_DATA=1`, `CATALOG=2`, `COLUMN_DATA_FIXED=3`, `COLUMN_DATA_VAR=4`. Only `NSM_DATA` is currently written into a page header.
+**Class `PageType`** (`IntEnum`): page-kind codes `FREE=0`, `NSM_DATA=1`, `CATALOG=2`, `COLUMN_DATA_FIXED=3`, `COLUMN_DATA_VAR=4`, `BTREE_META=5`, `BTREE_INTERNAL=6`, `BTREE_LEAF=7`, `OBJECT_HEAD=8` and `OBJECT_DATA=9`.
 
 #### Module `coredb.storage.disk_manager`
 
@@ -533,3 +554,518 @@ Internal constants: `_HDR`, `_MAGIC = b"CATP"` (catalog page layout).
 | `init_root` | `pool: BufferPool` (classmethod) | int | Creates an empty catalog root page and returns its id. |
 | `load` | none | dict | `{"tables": {name: {"layout": str, "header_page": int, "schema": list}}}`. |
 | `save` | `obj: dict` | None | Rewrites the catalog, growing or shrinking the page chain as needed. |
+
+
+---
+
+### Sub-package `coredb.index`
+
+Persistent secondary indexes and the table adapter that keeps them synchronized with table rows. The package exports `BPlusTree`, `LSMTree`, `IndexedTable`, `IndexManager`, `IndexSelectionPolicy` and `WorkloadProfile`.
+
+#### Module `coredb.index.base`
+
+Defines the common index contract and shared statistics.
+
+| Global | Type | Description |
+|---|---|---|
+| `RID_BYTES` | int | `8`: encoded record identifiers are exactly eight bytes. |
+| `MIN_RID` | bytes | Eight zero bytes; lower sentinel used for range bounds. |
+| `MAX_RID` | bytes | Eight `0xFF` bytes; upper sentinel used for range bounds. |
+| `Entry` | Type alias | `Tuple[bytes, bytes]`: `(encoded_key, encoded_rid)`. |
+
+**Class `IndexStats`** (dataclass): operation and storage counters shared by index implementations.
+
+| Attribute | Type | Default | Description |
+|---|---|---:|---|
+| `inserts`, `deletes`, `lookups`, `range_scans` | int | `0` | Number of corresponding operations. |
+| `page_modifications` | int | `0` | B+ Tree node-page rewrites. |
+| `splits`, `merges` | int | `0` | B+ Tree structural changes. |
+| `flushes`, `compactions` | int | `0` | LSM MemTable flushes and compactions. |
+| `bytes_written` | int | `0` | Bytes written by LSM WAL, SSTables and manifest. |
+| `logical_bytes` | int | `0` | Encoded entry bytes submitted by callers. |
+| `compaction_bytes_read` | int | `0` | SSTable bytes read during compaction. |
+
+| Method / property | Parameters | Returns | Description |
+|---|---|---|---|
+| `write_amplification` | property | float | `bytes_written / logical_bytes`, or `0.0` when no logical bytes were written. |
+| `reset` | none | None | Resets every counter to zero. |
+| `snapshot` | none | `Dict[str, float]` | Counter copy including `write_amplification`. |
+
+**Class `Index`** (ABC): interface implemented by every index. Keys and record ids are encoded byte strings; entries are unique `(key, rid)` pairs.
+
+| Method / property | Signature | Returns | Description |
+|---|---|---|---|
+| `insert` | `insert(key: bytes, rid: bytes)` | bool | Adds an entry. Returns `False` if the exact pair already exists where supported; a unique index raises `DuplicateKeyError` if the key already exists. |
+| `delete` | `delete(key: bytes, rid: bytes)` | bool | Removes the pair; `False` if it was absent. |
+| `bulk_load` | `bulk_load(entries: Iterable[Entry])` | None | Loads entries into an empty index. Input should be sorted by `(key, rid)` for efficient implementation-specific loading. |
+| `search` | `search(key: bytes)` | `List[bytes]` | Returns matching record ids in ascending encoded order. |
+| `contains` | `contains(key: bytes)` | bool | Whether at least one record id exists for the key. |
+| `range` | `range(low: Optional[bytes] = None, high: Optional[bytes] = None, include_low: bool = True, include_high: bool = True, reverse: bool = False)` | `Iterator[Entry]` | Iterates entries in key order within optional inclusive/exclusive bounds. The index must not be modified while the iterator is consumed. |
+| `estimate_range` | `estimate_range(low: Optional[bytes] = None, high: Optional[bytes] = None, include_low: bool = True, include_high: bool = True)` | int | Estimates the number of entries in a range. |
+| `entry_count` | property | int | Number of live entries. |
+| `size_bytes` | `size_bytes()` | int | Storage occupied by the index. |
+| `statistics` | `statistics()` | dict | Implementation-specific structural statistics. |
+| `flush` | `flush()` | None | Makes index metadata or log data durable according to the implementation. |
+| `close` | `close()` | None | Closes index resources. |
+| `drop` | `drop()` | None | Removes all pages or files owned by the index. |
+
+#### Module `coredb.index.keys`
+
+Converts typed column values into lexicographically ordered byte keys. Component encodings preserve the ordering of the underlying values. Composite keys concatenate prefix-free component encodings. Rows containing `NULL` or `NaN` in any indexed column produce no key and therefore have no index entry.
+
+| Global | Type | Description |
+|---|---|---|
+| `NO_ROWS` | str | Sentinel indicating that a predicate cannot match any row. |
+| `ALL_ROWS` | str | Sentinel indicating that a predicate matches every non-NULL value. |
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `max_key_bytes` | `page_size: int` | int | Largest encoded key accepted by the B+ Tree while preserving room for at least four entries per page. |
+| `prefix_successor` | `prefix: bytes` | `Optional[bytes]` | Smallest byte string greater than every byte string beginning with `prefix`; returns `None` when no finite successor exists. |
+| `normalize_bound` | `column: Column`, `op: str`, `value: Any` | `Union[Tuple[str, Any], str]` | Converts a Python comparison literal to an equivalent comparison against the column's storage value. Returns `(normalized_operator, storage_bound)`, `NO_ROWS` or `ALL_ROWS`. Supported operators: `=`, `<`, `<=`, `>` and `>=`. |
+| `compare_storage` | `stored: Any`, `op: str`, `bound: Any` | bool | Evaluates a normalized comparison on storage values; NULL never matches. |
+
+**Class `KeyCodec`**: encoder for one or more columns of a table.
+
+`KeyCodec(schema: Schema, column_names: Sequence[str], page_size: int = 4096)` validates the selected columns and prepares their encoders. A key exceeding the page-dependent maximum raises `KeyTooLargeError`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `column_names` | Tuple[str, ...] | Indexed columns in key order. |
+| `positions` | Tuple[int, ...] | Column positions in the schema. |
+| `columns` | Tuple[Column, ...] | Corresponding column definitions. |
+| `max_bytes` | int | Maximum encoded key length. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `len(codec)` | none | int | Number of indexed columns. |
+| `encode_component` | `i: int`, `storage_value: Any` | bytes | Encodes one already-converted storage value. |
+| `encode_storage` | `values: Sequence[Any]` | `Optional[bytes]` | Encodes storage values; returns `None` if any component is NULL or NaN. |
+| `key_for_row` | `row: Sequence[Any]` | `Optional[bytes]` | Builds a key from a row in Python-value form, converting each selected value through its `Column`. |
+
+#### Module `coredb.index.btree`
+
+| Global | Type | Description |
+|---|---|---|
+| `HDR_SIZE` | int | `16`: fixed B+ Tree node-header size in bytes. |
+| `BULK_FILL` | float | `0.9`: target page occupancy used by bulk loading. |
+
+Page-oriented B+ Tree. Nodes are stored in the database file through the shared `BufferPool`; leaves are linked for ordered scans. Supports unique keys, bulk loading, range estimates and structural verification.
+
+**Class `BPlusTree(Index)`**: persistent B+ Tree implementation.
+
+| Constructor / factory | Signature | Returns | Description |
+|---|---|---|---|
+| `__init__` | `BPlusTree(pool, meta_page_id: int, name: str = "")` | BPlusTree | Opens an existing tree from its metadata page. |
+| `create` | `create(pool, unique: bool = False, name: str = "")` (classmethod) | BPlusTree | Allocates metadata and root pages for a new tree. |
+| `open` | `open(pool, meta_page_id: int, name: str = "")` (classmethod) | BPlusTree | Opens an existing tree. |
+
+| Attribute | Type | Description |
+|---|---|---|
+| `pool` | BufferPool | Shared page buffer pool. |
+| `meta_page_id` | int | Metadata page id. |
+| `name` | str | Index name. |
+| `unique` | bool | Whether duplicate keys are prohibited. |
+| `stats` | IndexStats | Operation counters. |
+| `root` | int | Root node page id. |
+| `height` | int | Number of levels in the tree. |
+| `entry_count` | property, int | Number of entries. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `insert` | `key: bytes`, `rid: bytes` | bool | Inserts a key/record-id pair, splitting nodes when needed. |
+| `delete` | `key: bytes`, `rid: bytes` | bool | Deletes a pair and rebalances underfull nodes. |
+| `search` | `key: bytes` | `List[bytes]` | Returns all record ids for an exact key. |
+| `contains` | `key: bytes` | bool | Tests whether the key exists. |
+| `range` | `low=None`, `high=None`, `include_low=True`, `include_high=True`, `reverse=False` | `Iterator[Entry]` | Scans linked leaves in key order or reverse order. |
+| `bulk_load` | `entries: Iterable[Entry]` | None | Builds a tree from sorted entries using `BULK_FILL`. |
+| `estimate_range` | `low=None`, `high=None`, `include_low=True`, `include_high=True` | int | Estimates range cardinality using positions in the tree. |
+| `analyze` | none | dict | Scans leaves to calculate and persist the number of distinct keys. |
+| `statistics` | none | dict | Returns type, entries, distinct keys, height, pages and size in bytes. |
+| `size_bytes` | none | int | Number of allocated tree pages multiplied by page size. |
+| `flush` | none | None | Writes tree metadata. |
+| `close` | none | None | Flushes metadata. |
+| `drop` | none | None | Frees every node and metadata page owned by the tree. |
+| `verify` | none | dict | Checks structural invariants; raises `IndexOperationError` on the first violation. |
+
+#### Module `coredb.index.lsm`
+
+Log-structured merge-tree index. Writes are appended to a write-ahead log and applied to an in-memory MemTable. MemTables are flushed into sorted-string-table (SSTable) files; size-tiered compaction merges runs and removes obsolete entries. Files are stored in the directory supplied to the constructor.
+
+**Class `LSMTree(Index)`**:
+
+`LSMTree(directory: str, *, memtable_bytes: int = 256 * 1024, compaction_threshold: int = 4, size_ratio: float = 4.0, auto_compact: bool = True, fsync: bool = False, sparse_interval: int = 32, name: str = "")` opens or creates the LSM directory and recovers the WAL. Invalid MemTable size, compaction threshold or sparse interval raises `IndexOperationError`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `dir` | str | Directory containing the manifest, WAL and SSTables. |
+| `name` | str | Index name. |
+| `memtable_bytes` | int | MemTable flush threshold in bytes. |
+| `compaction_threshold` | int | Number of similarly sized SSTables required for a compaction run. |
+| `size_ratio` | float | Maximum largest-to-smallest SSTable size ratio within a candidate run. |
+| `auto_compact` | bool | Whether a MemTable flush triggers compaction. |
+| `fsync` | bool | Whether file writes are synchronized to stable storage. |
+| `sparse_interval` | int | Number of entries between sparse SSTable index samples. |
+| `stats` | IndexStats | Operation and write-amplification counters. |
+| `entry_count` | property, int | Current live entry count. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `insert` | `key: bytes`, `rid: bytes` | bool | Appends a put operation to the WAL and MemTable. |
+| `delete` | `key: bytes`, `rid: bytes` | bool | Appends a tombstone for the pair. |
+| `search` | `key: bytes` | `List[bytes]` | Resolves the newest operation for each matching record id. |
+| `range` | `low=None`, `high=None`, `include_low=True`, `include_high=True`, `reverse=False` | `Iterator[Entry]` | Merges the MemTable and SSTable streams; reverse scans materialize the selected range. |
+| `estimate_range` | `low=None`, `high=None`, `include_low=True`, `include_high=True` | int | Estimates matching entries from the MemTable and SSTable sparse indexes. |
+| `flush_memtable` | none | None | Writes the MemTable to an SSTable, publishes the manifest and resets the WAL. |
+| `compact` | none | int | Runs every currently eligible size-tiered compaction and returns the number performed. |
+| `compact_all` | none | None | Flushes pending writes and merges all SSTables into one, dropping obsolete tombstones. |
+| `statistics` | none | dict | Returns type, entries, unknown distinct-key count, SSTable count, MemTable entries and size. |
+| `size_bytes` | none | int | Total WAL, SSTable and manifest size. |
+| `flush` | none | None | Synchronizes the WAL. |
+| `close` | none | None | Flushes pending data, writes the manifest and closes the WAL/SSTables; safe to call more than once. |
+| `drop` | none | None | Closes resources and removes the index directory. |
+
+#### Module `coredb.index.manager`
+
+Owns index definitions and live index instances, creates and opens index structures, rebuilds them from table contents, and chooses a structure when `kind="auto"` is requested.
+
+| Global | Type | Description |
+|---|---|---|
+| `KINDS` | Tuple[str, ...] | Supported creation choices: `("btree", "lsm", "auto")`. |
+
+**Class `RidCodec`**: converts layout-specific record ids to the fixed eight-byte representation used by index structures.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `__init__` | `kind: str` | None | Selects `"tuple"` for NSM rids or `"int"` for DSM rids; other values raise `IndexOperationError`. |
+| `kind_for_layout` | `layout_name: str` (staticmethod) | str | Returns `"tuple"` for `"nsm"`, otherwise `"int"`. |
+| `to_bytes` | `rid: Any` | bytes | Encodes `(page_id, slot)` as two unsigned 32-bit integers or an integer rid as unsigned 64-bit. |
+| `from_bytes` | `b: bytes` | Any | Decodes the corresponding representation. |
+
+**Class `WorkloadProfile`** (dataclass): expected index workload.
+
+| Attribute | Type | Default | Description |
+|---|---|---:|---|
+| `read_ratio` | float | `0.5` | Fraction of operations expected to be reads. |
+| `range_ratio` | float | `0.2` | Fraction of reads expected to be range scans. |
+| `expected_rows` | int | `100000` | Expected number of rows. |
+
+| Method / property | Parameters | Returns | Description |
+|---|---|---|---|
+| `validate` | none | WorkloadProfile | Validates ratios and row count; returns `self`. |
+| `write_ratio` | property | float | `1.0 - read_ratio`. |
+
+**Class `SelectionDecision`** (dataclass): records the selected index type and explanation.
+
+| Attribute | Type | Default | Description |
+|---|---|---|---|
+| `kind` | str | required | Selected `"btree"` or `"lsm"`. |
+| `reason` | str | required | Human-readable explanation. |
+| `inputs` | dict | `{}` | Profile and policy values used to decide. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `to_dict` | none | dict | Serializes the decision. |
+
+**Class `IndexSelectionPolicy`** (dataclass): heuristic for selecting B+ Tree or LSM Tree.
+
+| Attribute | Type | Default | Description |
+|---|---|---:|---|
+| `write_threshold` | float | `0.6` | Minimum write share for considering LSM. |
+| `max_range_ratio` | float | `0.3` | Maximum range-scan share among reads for considering LSM. |
+| `min_rows` | int | `1000` | Below this row count, choose B+ Tree. |
+| `calibrated` | bool | `False` | Whether thresholds were loaded from calibration data. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `from_dict` | `d: dict` (classmethod) | IndexSelectionPolicy | Creates a policy from recognized dataclass fields. |
+| `from_calibration_file` | `path: str` (classmethod) | IndexSelectionPolicy | Loads `calibration.policy` from a JSON calibration file; raises `IndexOperationError` if absent. |
+| `choose` | `profile: WorkloadProfile`, `unique: bool` | SelectionDecision | Selects B+ Tree for unique/small/read-heavy/range-heavy workloads and LSM for sufficiently large write-heavy workloads with few range scans. |
+
+**Class `IndexDef`** (dataclass): serializable catalog definition.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `name` | str | Index name. |
+| `table` | str | Owning table name. |
+| `columns` | List[str] | Indexed columns in key order. |
+| `kind` | str | `"btree"` or `"lsm"`. |
+| `unique` | bool | Whether keys must be unique. |
+| `rid_kind` | str | `"tuple"` for NSM or `"int"` for DSM. |
+| `meta_page` | Optional[int] | B+ Tree metadata page id; `None` for LSM. |
+| `options` | dict | LSM constructor options. |
+| `decision` | dict | Serialized selection decision. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `to_dict` | none | dict | Serializes the definition. |
+| `from_dict` | `d: dict` (classmethod) | IndexDef | Reconstructs a definition. |
+
+**Class `ManagedIndex`**: combines an `IndexDef`, index structure, `KeyCodec` and `RidCodec` for one table.
+
+| Attribute / method | Signature | Returns | Description |
+|---|---|---|---|
+| `name`, `columns`, `kind`, `unique` | properties | str / List[str] / bool | Definition fields exposed directly. |
+| `key_for_row` | `row: Sequence` | `Optional[bytes]` | Encodes the indexed columns of a row. |
+| `rid_bytes` | `rid: Any` | bytes | Encodes a layout record id. |
+| `bounds` | `equals: Sequence[Any] = ()`, `conditions: Sequence[Tuple[str, Any]] = ()` | `Optional[Tuple[Optional[bytes], Optional[bytes]]]` | Converts leading-column equality and range conditions into a half-open encoded key range; `None` means no row can match. |
+| `rids_for` | `equals=()`, `conditions=()`, `reverse=False` | `List[Any]` | Executes the index range and decodes record ids. |
+| `estimate` | `equals=()`, `conditions=()` | int | Estimates the number of matching entries. |
+| `describe` | none | dict | Returns definition, selection decision, index statistics and counters. |
+
+**Class `IndexManager`**: registry and lifecycle owner.
+
+`IndexManager(pool: BufferPool, directory: str, fsync: bool = False, policy: Optional[IndexSelectionPolicy] = None)`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `pool` | BufferPool | Shared page pool for B+ Trees. |
+| `directory` | str | Parent directory for LSM index directories. |
+| `fsync` | bool | LSM file synchronization setting. |
+| `policy` | IndexSelectionPolicy | Active automatic-selection policy. |
+| `on_change` | Optional[Callable[[str, str], None]] | Optional callback invoked with `("set", name)` or `("drop", name)` when a definition changes. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `get` | `name: str` | ManagedIndex | Looks up an index; `CatalogError` if unknown. |
+| `for_table` | `table: str` | `List[ManagedIndex]` | Indexes belonging to a table. |
+| `names` | none | `List[str]` | Sorted index names. |
+| `definitions` | none | `Dict[str, dict]` | Serialized definitions keyed by index name. |
+| `create` | `table_name: str`, `table`, `columns: Sequence[str]`, `name: Optional[str] = None`, `kind: str = "auto"`, `unique: bool = False`, `workload: Optional[WorkloadProfile] = None`, `**options` | ManagedIndex | Creates and populates an index. Unique LSM indexes are rejected. |
+| `open` | `defn: IndexDef`, `table`, `rebuild: bool = False` | ManagedIndex | Attaches a persisted index, rebuilding when requested or when opening fails. |
+| `rebuild` | `m: ManagedIndex`, `table` | ManagedIndex | Recreates an index from the table's current rows. |
+| `drop` | `name: str` | None | Drops an index and unregisters it. |
+| `drop_table` | `table: str` | `List[str]` | Drops every index belonging to a table and returns their names. |
+| `flush_all` | none | None | Flushes all managed indexes. |
+| `close_all` | none | None | Closes all managed indexes. |
+| `stats` | none | dict | Per-index kind, size, entry count and counters. |
+
+#### Module `coredb.index.indexed_table`
+
+Wraps a `StorageLayout` and maintains its indexes across row mutations. `Database.table()` returns this adapter for indexed tables. It also forwards layout-specific methods to the wrapped layout.
+
+**Class `IndexedTable(StorageLayout)`**: indexed table adapter.
+
+`IndexedTable(inner: StorageLayout, name: str, manager: IndexManager)`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `inner` | StorageLayout | Underlying NSM or DSM table. |
+| `name` | str | Table name. |
+| `manager` | IndexManager | Manager containing this table's indexes. |
+| `schema` | Schema | Same schema as the wrapped table. |
+| `header_page_id` | int | Same table header page id as the wrapped table. |
+| `layout_name` | property, str | Layout name of the wrapped table. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `indexes` | none | `List[ManagedIndex]` | All indexes on this table. |
+| `indexes_on` | `column: str` | `List[ManagedIndex]` | Indexes whose first key column is the specified column. |
+| `index_scan` | `index_name: str`, `equals: Sequence[Any] = ()`, `conditions: Sequence[Tuple[str, Any]] = ()`, `reverse: bool = False` | `List[Any]` | Returns matching decoded record ids. |
+| `index_estimate` | `index_name: str`, `equals: Sequence[Any] = ()`, `conditions: Sequence[Tuple[str, Any]] = ()` | int | Estimates matching entries. |
+| `insert` | `row: Sequence` | Any | Inserts a row and all applicable index entries. Checks unique constraints before writing the row. |
+| `insert_many` | `rows` | `List[Any]` | Inserts rows while maintaining indexes. Uses the underlying layout's bulk path when no indexes exist. |
+| `update` | `rid: Any`, `row: Sequence` | Any | Updates a row and its index entries; returns the resulting rid, which may change for NSM. |
+| `update_column` | `rid: Any`, `column: str`, `value: Any` | None | Forwards a column update and maintains indexes containing that column. Supported only by layouts that implement it. |
+| `delete` | `rid: Any` | None | Removes index entries before deleting the row slot. |
+| `sort_by` | `column: str`, `descending: bool = False` | None | Forwards the layout sort and rebuilds indexes because row positions may change. |
+| `rebuild_indexes` | none | None | Rebuilds every index from the wrapped table's current contents. |
+| `get` | `rid: Any` | Tuple | Reads a row. |
+| `scan` | `columns: Optional[Sequence[str]] = None` | `Iterator[Tuple[Any, Tuple]]` | Scans rows, optionally projecting columns. |
+| `count` | none | int | Live row count. |
+| `page_count` | none | int | Pages used by the table. |
+| `flush_meta` | none | None | Flushes underlying table metadata. |
+| `drop` | none | None | Drops this table's indexes and then the underlying table. |
+
+When an index update fails after the row has committed, the adapter rebuilds indexes from the actual table contents. `MutationRecoveryError.committed` communicates whether the row mutation is known to have committed (`True`), rolled back (`False`) or has an unknown outcome (`None`).
+
+---
+
+### Sub-package `coredb.objects`
+
+Page-backed storage for large binary objects. Object data is stored in pages allocated through the database buffer pool. The package exports `ObjectStore`, `format_ref` and `parse_ref`.
+
+#### Module `coredb.objects.store`
+
+| Global | Type | Description |
+|---|---|---|
+| `HEAD_SIZE` | int | Size in bytes of an object-head page header. |
+| `DATA_SIZE` | int | Size in bytes of an object-data page header. |
+| `FLAG_ENCRYPTED` | int | Flag indicating that the object's stored payload is encrypted. |
+| `REF_PREFIX` | str | `"obj://"`: prefix of an object reference. |
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `format_ref` | `page_id: int`, `tag: int` | str | Formats a page id and generation tag as an object reference. |
+| `parse_ref` | `ref: str` | `Tuple[int, int]` | Parses an object reference into its page id and tag. |
+
+**Class `ObjectStore`**: allocates, reads, encrypts, reference-counts and frees objects.
+
+`ObjectStore(pool, hook: Optional[EncryptionHook] = None, state: Optional[dict] = None)` uses the shared buffer pool. `state` is the dictionary previously returned by `state()`; pass it when reopening an existing object store. `NoEncryption` is treated as no encryption hook.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `pool` | BufferPool | Shared page pool. |
+| `ps` | int | Page size. |
+| `head_cap` | int | Payload capacity available in an object-head page. |
+| `data_cap` | int | Payload capacity available in an object-data page. |
+| `hook` | Optional[EncryptionHook] | Encryption implementation, if enabled. |
+| `encrypted` | bool | Whether this store's object payloads are encrypted. |
+| `locked` | bool | Whether encrypted contents cannot currently be decrypted because no hook was supplied. |
+| `counters` | dict | `puts`, `gets`, `deletes`, `bytes_put` and `bytes_got` counters. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `state` | none | dict | Returns non-secret encryption metadata suitable for persistence in the catalog. |
+| `put` | `data: bytes` | str | Stores bytes and returns a new `obj://` reference. |
+| `get` | `ref: str` | bytes | Reads and decrypts an object; raises `ObjectNotFoundError` for a missing/stale reference and `DecryptionError` for invalid encrypted data or key. |
+| `delete` | `ref: str` | None | Deletes an object and its pages. |
+| `exists` | `ref: str` | bool | Checks whether the reference identifies a live object. |
+| `check` | `ref: str` | None | Validates that the reference exists and is readable at the reference level. |
+| `size` | `ref: str` | int | Stored plaintext size in bytes. |
+| `refcount` | `ref: str` | int | Current reference count. |
+| `add_reference` | `ref: str` | int | Increments and returns the reference count. |
+| `release_reference` | `ref: str`, `free_when_unreferenced: bool = True` | int | Decrements and returns the count; frees the object when it reaches zero if requested. |
+| `refs` | none | `List[str]` | Lists live object references. |
+| `unreferenced` | none | `List[str]` | Lists objects with zero references. |
+| `collect_unreferenced` | none | int | Frees all unreferenced objects and returns the number collected. |
+| `recount` | `references: Mapping[str, int]` | `Dict[str, int]` | Replaces stored counts with counts computed from table rows and collects objects not referenced by those rows. |
+| `usage` | none | dict | Returns object count, payload bytes, page usage and operation counters. |
+
+---
+
+### Module `coredb.api.object_table`
+
+Provides object-reference semantics for declared table columns. It wraps a `StorageLayout` (normally an `IndexedTable`) and delegates ordinary row storage while validating object references and maintaining object reference counts.
+
+**Class `ObjectTable(StorageLayout)`**:
+
+`ObjectTable(wrapped: StorageLayout, name: str, columns: Sequence[str], store: Callable[[], ObjectStore])`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `wrapped` | StorageLayout | Underlying table adapter. |
+| `name` | str | Table name. |
+| `columns` | Sequence[str] | Columns declared to contain object references. |
+| `store` | `Callable[[], ObjectStore]` | Lazy object-store provider. |
+| `layout_name` | property, str | Layout name of the wrapped table. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `insert` | `row: Sequence` | Any | Validates references, increments their counts, then inserts the row. Rolls back acquired references if insertion fails. |
+| `insert_many` | `rows` | `List[Any]` | Inserts multiple rows while maintaining object counts. |
+| `update` | `rid: Any`, `row: Sequence` | Any | Acquires new references before updating and releases old references only after the row update is committed. |
+| `update_column` | `rid: Any`, `column: str`, `value: Any` | None | Applies the same reference lifecycle to a single object-reference column. |
+| `delete` | `rid: Any` | None | Deletes the row and releases its object references after successful/confirmed deletion. |
+| `drop` | none | None | Drops the wrapped table and releases references held by its rows. |
+| `references` | none | `List[str]` | Lists object references found in the declared columns. |
+| `get` | `rid: Any` | Tuple | Reads a row. |
+| `scan` | `columns: Optional[Sequence[str]] = None` | `Iterator[Tuple[Any, Tuple]]` | Scans rows, optionally projecting columns. |
+| `count` | none | int | Live row count. |
+| `page_count` | none | int | Underlying table page count. |
+| `flush_meta` | none | None | Flushes underlying table metadata. |
+
+`create` and `open` are inherited interface placeholders and are not entry points for this wrapper; create tables through `Database.create_table()`.
+
+---
+
+### Sub-package `coredb.security`
+
+Encryption interfaces and implementations for object payloads. These hooks do not encrypt table pages, index pages, object metadata or object sizes. The package exports `EncryptionHook`, `NoEncryption`, `CallbackEncryptionHook` and `AuthenticatedStreamHook`.
+
+#### Module `coredb.security.hooks`
+
+**Class `EncryptionHook`** (ABC): contract for an object-payload encryption implementation.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `name` | str | Implementation name. |
+| `encrypting` | bool | Whether the hook actually encrypts data. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `encrypt` | `plaintext: bytes`, `context: bytes` | bytes | Produces the stored blob. `context` is associated data supplied by the object store. |
+| `decrypt` | `blob: bytes`, `context: bytes` | bytes | Returns plaintext; invalid keys, context or modified data should raise `DecryptionError`. |
+| `key_check` | none | `Optional[bytes]` | Returns a short non-secret verifier for checking whether the supplied key matches the store. |
+
+**Class `NoEncryption(EncryptionHook)`**: pass-through implementation; `encrypting` is `False` and both operations return a bytes copy of their input.
+
+**Class `CallbackEncryptionHook(EncryptionHook)`**: adapter for an application-supplied cipher.
+
+`CallbackEncryptionHook(encrypt_fn: Callable[[bytes, bytes], bytes], decrypt_fn: Callable[[bytes, bytes], bytes], name: str = "callback", key_check: Optional[bytes] = None)`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `name` | str | Adapter name. |
+| `encrypting` | bool | `True`. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `encrypt` | `plaintext: bytes`, `context: bytes` | bytes | Calls `encrypt_fn(plaintext, context)` and converts the result to bytes. |
+| `decrypt` | `blob: bytes`, `context: bytes` | bytes | Calls `decrypt_fn`; wraps other callback exceptions as `DecryptionError`. |
+| `key_check` | none | `Optional[bytes]` | Returns the configured verifier. |
+
+#### Module `coredb.security.stream`
+
+**Global `MIN_KEY_BYTES`** (`int`): minimum accepted master-key length, `16` bytes.
+
+**Class `AuthenticatedStreamHook(EncryptionHook)`**: standard-library reference implementation using HMAC-SHA256-derived encryption and authentication keys, a per-message nonce and encrypt-then-MAC. It is provided as a dependency-free reference implementation, not as a substitute for a vetted production AEAD cipher.
+
+`AuthenticatedStreamHook(key: bytes, nonce_source: Callable[[int], bytes] = os.urandom)` requires a key of at least `MIN_KEY_BYTES` bytes. `nonce_source` must return the requested number of bytes.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `from_passphrase` | `passphrase: str`, `salt: bytes`, `iterations: int = 200000`, `**kw` (classmethod) | AuthenticatedStreamHook | Derives a 32-byte key with PBKDF2-HMAC-SHA256 and constructs the hook. Salt must be at least eight bytes; the application is responsible for retaining it. |
+| `key_check` | none | bytes | Returns the 16-byte key verifier stored with object-store metadata. |
+| `encrypt` | `plaintext: bytes`, `context: bytes` | bytes | Encrypts and authenticates the payload using a fresh nonce. |
+| `decrypt` | `blob: bytes`, `context: bytes` | bytes | Verifies the authentication tag before returning plaintext; raises `DecryptionError` for malformed data, a wrong key/context or modified contents. |
+
+---
+
+## Public API quick reference
+
+The top-level package re-exports the following names for application use:
+
+```python
+from coredb import (
+    Database,
+    Config,
+    auto_buffer_frames,
+    Column,
+    DataType,
+    Schema,
+    BufferPool,
+    DiskManager,
+    available_policies,
+    BPlusTree,
+    LSMTree,
+    IndexedTable,
+    IndexManager,
+    IndexSelectionPolicy,
+    WorkloadProfile,
+    ObjectStore,
+    EncryptionHook,
+    NoEncryption,
+    CallbackEncryptionHook,
+    AuthenticatedStreamHook,
+)
+```
+
+Typical database usage:
+
+```python
+from coredb import Column, DataType, Database, Schema
+
+schema = Schema([
+    Column("id", DataType.INTEGER, nullable=False),
+    Column("name", DataType.VARCHAR, max_length=120),
+])
+
+with Database("app.coredb") as db:
+    db.create_table("users", schema)
+    users = db.table("users")
+    rid = users.insert((1, "Ada"))
+    row = users.get(rid)
+```
+
+The reference above describes the symbols and signatures implemented under `engine/src/coredb/`. Private names beginning with `_` are implementation details and are intentionally not part of the public API reference.

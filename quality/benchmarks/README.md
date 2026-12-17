@@ -171,4 +171,5 @@ if __name__ == "__main__":
    * `quality/analysis/results/<topic>.json` is generated with valid config and metrics.
    * `quality/analysis/results/figures/<topic>*.png` renders clearly with legible axes and legends.
    * `quality/.tmp/` is completely removed after completion.
-2. Document the findings and trade-offs in `quality/reports/`, linking any generated figures via `../analysis/results/figures/<name>.png`.
+2. Some benchmark files needs arguments before run; Use `python quality/benchmarks/index_structures/run.py --<option>` to specify argument options. Refer to each benchmark module **docstring** to have an idea about supported run options.
+3. Document the findings and trade-offs in `quality/reports/`, linking any generated figures via `../analysis/results/figures/<name>.png`.
