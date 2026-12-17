@@ -122,6 +122,41 @@ The public facade. Exports `Database`.
 
 ---
 
+#### Module `coredb.api.object_table`
+
+Provides object-reference semantics for declared table columns. It wraps a `StorageLayout` (normally an `IndexedTable`) and delegates ordinary row storage while validating object references and maintaining object reference counts.
+
+**Class `ObjectTable(StorageLayout)`**:
+
+`ObjectTable(wrapped: StorageLayout, name: str, columns: Sequence[str], store: Callable[[], ObjectStore])`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `wrapped` | StorageLayout | Underlying table adapter. |
+| `name` | str | Table name. |
+| `columns` | Sequence[str] | Columns declared to contain object references. |
+| `store` | `Callable[[], ObjectStore]` | Lazy object-store provider. |
+| `layout_name` | property, str | Layout name of the wrapped table. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `insert` | `row: Sequence` | Any | Validates references, increments their counts, then inserts the row. Rolls back acquired references if insertion fails. |
+| `insert_many` | `rows` | `List[Any]` | Inserts multiple rows while maintaining object counts. |
+| `update` | `rid: Any`, `row: Sequence` | Any | Acquires new references before updating and releases old references only after the row update is committed. |
+| `update_column` | `rid: Any`, `column: str`, `value: Any` | None | Applies the same reference lifecycle to a single object-reference column. |
+| `delete` | `rid: Any` | None | Deletes the row and releases its object references after successful/confirmed deletion. |
+| `drop` | none | None | Drops the wrapped table and releases references held by its rows. |
+| `references` | none | `List[str]` | Lists object references found in the declared columns. |
+| `get` | `rid: Any` | Tuple | Reads a row. |
+| `scan` | `columns: Optional[Sequence[str]] = None` | `Iterator[Tuple[Any, Tuple]]` | Scans rows, optionally projecting columns. |
+| `count` | none | int | Live row count. |
+| `page_count` | none | int | Underlying table page count. |
+| `flush_meta` | none | None | Flushes underlying table metadata. |
+
+`create` and `open` are inherited interface placeholders and are not entry points for this wrapper; create tables through `Database.create_table()`.
+
+---
+
 ### Sub-package `coredb.storage`
 
 Files, pages and table layouts. Exports `DiskManager`, `IOStats`, `INVALID_PAGE_ID`, `PageType`.
@@ -931,41 +966,6 @@ Page-backed storage for large binary objects. Object data is stored in pages all
 | `collect_unreferenced` | none | int | Frees all unreferenced objects and returns the number collected. |
 | `recount` | `references: Mapping[str, int]` | `Dict[str, int]` | Replaces stored counts with counts computed from table rows and collects objects not referenced by those rows. |
 | `usage` | none | dict | Returns object count, payload bytes, page usage and operation counters. |
-
----
-
-### Module `coredb.api.object_table`
-
-Provides object-reference semantics for declared table columns. It wraps a `StorageLayout` (normally an `IndexedTable`) and delegates ordinary row storage while validating object references and maintaining object reference counts.
-
-**Class `ObjectTable(StorageLayout)`**:
-
-`ObjectTable(wrapped: StorageLayout, name: str, columns: Sequence[str], store: Callable[[], ObjectStore])`.
-
-| Attribute | Type | Description |
-|---|---|---|
-| `wrapped` | StorageLayout | Underlying table adapter. |
-| `name` | str | Table name. |
-| `columns` | Sequence[str] | Columns declared to contain object references. |
-| `store` | `Callable[[], ObjectStore]` | Lazy object-store provider. |
-| `layout_name` | property, str | Layout name of the wrapped table. |
-
-| Method | Parameters | Returns | Description |
-|---|---|---|---|
-| `insert` | `row: Sequence` | Any | Validates references, increments their counts, then inserts the row. Rolls back acquired references if insertion fails. |
-| `insert_many` | `rows` | `List[Any]` | Inserts multiple rows while maintaining object counts. |
-| `update` | `rid: Any`, `row: Sequence` | Any | Acquires new references before updating and releases old references only after the row update is committed. |
-| `update_column` | `rid: Any`, `column: str`, `value: Any` | None | Applies the same reference lifecycle to a single object-reference column. |
-| `delete` | `rid: Any` | None | Deletes the row and releases its object references after successful/confirmed deletion. |
-| `drop` | none | None | Drops the wrapped table and releases references held by its rows. |
-| `references` | none | `List[str]` | Lists object references found in the declared columns. |
-| `get` | `rid: Any` | Tuple | Reads a row. |
-| `scan` | `columns: Optional[Sequence[str]] = None` | `Iterator[Tuple[Any, Tuple]]` | Scans rows, optionally projecting columns. |
-| `count` | none | int | Live row count. |
-| `page_count` | none | int | Underlying table page count. |
-| `flush_meta` | none | None | Flushes underlying table metadata. |
-
-`create` and `open` are inherited interface placeholders and are not entry points for this wrapper; create tables through `Database.create_table()`.
 
 ---
 
