@@ -1,6 +1,6 @@
 # Benchmarks (`quality/benchmarks/`)
 
-This directory contains reproducible performance benchmarks for **CoreDB** (`engine/src/coredb`) and its real-world example applications (`examples/`).
+This directory contains reproducible performance benchmarks for **CoreDB** (`engine/src/coredb`) and its real-world applications (`applications/`).
 
 Unlike unit tests (which verify functional correctness in `quality/tests/`), benchmarks do analysis to system under controlled, deterministic workloads.
 
@@ -85,7 +85,7 @@ All benchmarks **must** build on `harness.py` rather than implementing custom ti
 * **Close File Handles Explicitly:** On Windows, open file handles lock directories and prevent cleanup. Always use `with Database(...) as db:` or close low-level managers (`disk.close()`) in a `finally:` block before exiting `workspace()`.
 
 ### 3. Dependency & Module Boundaries
-* **Engine Isolation:** Benchmarks in `quality/` may import from `coredb` and `examples/`, but `engine/src/coredb` must never import anything from `quality/`.
+* **Engine Isolation:** Benchmarks in `quality/` may import from `coredb` and `applications/`, but `engine/src/coredb` must never import anything from `quality/`.
 * **Lazy-Load Plotting Libraries:** Import `matplotlib` and set `matplotlib.use("Agg")` inside your `plot()` function rather than at module top-level so headless environments work cleanly and non-plotting imports stay fast.
 * **Never Hand-Edit Results:** Treat `quality/analysis/results/` strictly as generated output. If results are outdated or flawed, update the code and re-run the benchmark.
 

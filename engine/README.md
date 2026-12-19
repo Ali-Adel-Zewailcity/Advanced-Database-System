@@ -7,6 +7,8 @@ A relational database engine written from scratch in pure Python (no dependencie
 * **Replacement policies**: LRU, CLOCK (second chance), LRU-K and 2Q, selectable in `Config` or switchable at runtime.
 * **Storage models**: NSM (slotted pages, record id = `(page, slot)`) and DSM (one page chain per column with a column header page).
 * **Indexes**: persistent B+ Tree and LSM Tree indexes, composite typed keys, indexed-table maintenance, and workload-based selection.
+* **Query processing**: parameterized SQL, object-relational models, batch and materialized operators, cost-based access and join selection, and query-plan visualization.
+* **Relational constraints**: persistent primary keys and foreign keys, enforced through the same table adapters used by SQL, ORM and direct writes.
 * **Objects**: page-backed large-object storage with reference counting and optional encryption hooks.
 * **Security hooks**: optional encryption for object contents; applications can supply a vetted authenticated cipher.
 
@@ -19,12 +21,12 @@ Authoritative code reference for the public packages, modules, classes, attribut
 
 ### Package `coredb`
 
-Top-level package; re-exports the public API (`Database`, `Config`, `Column`, `Schema`, buffer/storage classes, index manager, object store and encryption hooks).
+Top-level package; re-exports the public API (`Database`, `Config`, `Column`, `Schema`, buffer/storage classes, index manager, object store, encryption hooks and SQL/ORM APIs).
 
 | Global variable | Type | Description |
 |---|---|---|
-| `__version__` | str | Package version, `"0.1.0"`. |
-| `__all__` | List[str] | `Database`, `Config`, `auto_buffer_frames`, `Column`, `DataType`, `Schema`, `BufferPool`, `DiskManager`, `available_policies`, `BPlusTree`, `LSMTree`, `IndexedTable`, `IndexManager`, `IndexSelectionPolicy`, `WorkloadProfile`, `ObjectStore`, the encryption-hook classes and `__version__`. Every exception of `coredb.errors` is re-exported too. |
+| `__version__` | str | Package version, `"0.2.0"`. |
+| `__all__` | List[str] | `Database`, `Config`, `auto_buffer_frames`, `Column`, `DataType`, `Schema`, `BufferPool`, `DiskManager`, `available_policies`, `BPlusTree`, `LSMTree`, `IndexedTable`, `IndexManager`, `IndexSelectionPolicy`, `WorkloadProfile`, `ObjectStore`, the encryption-hook classes, `ForeignKey`, `Expression`, `Model`, `ORMQuery`, `Record`, `QueryOptions`, `QueryPlan`, `QueryResult`, `func`, `parse` and `__version__`. Every exception of `coredb.errors` is accessible from the package. |
 
 #### Module `coredb.config`
 
@@ -78,6 +80,10 @@ Exception hierarchy; catch `DBError` for any engine error.
 | `ObjectCorruptError` | `ObjectStoreError` | An object page chain or stored contents are corrupt. |
 | `SecurityError` | `DBError` | An encryption hook is used incorrectly. |
 | `DecryptionError` | `SecurityError` | The key, context or stored object authentication is invalid. |
+| `QueryError` | `DBError` | Invalid query, expression or execution option. |
+| `QuerySyntaxError` | `QueryError` | Lexical or grammatical error; `line` and `column` are 1-based source positions. |
+| `ParameterError` | `QueryError` | Missing, unused or unsupported parameters. |
+| `ConstraintError` | `SchemaError` | Primary-key or foreign-key violation. |
 
 ---
 
@@ -100,19 +106,29 @@ The public facade. Exports `Database`.
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `create_table` | `name: str`, `schema: Union[Schema, Sequence[Column]]`, `layout: Optional[str] = None`, `object_columns: Optional[Sequence[str]] = None` | StorageLayout | Creates a table; `object_columns` declares VARCHAR/TEXT columns that store object references. |
+| `create_table` | `name: str`, `schema: Union[Schema, Sequence[Column]]`, `layout: Optional[str] = None`, `object_columns: Optional[Sequence[str]] = None`, `primary_key: Optional[Sequence[str]] = None`, `foreign_keys: Optional[Sequence[ForeignKey]] = None` | StorageLayout | Creates a table; declares object-reference columns, an optional primary key and foreign keys. |
 | `table` | `name: str` | StorageLayout | Opens an existing table. `CatalogError` if unknown. |
 | `drop_table` | `name: str` | None | Frees all of the table's pages and removes it from the catalog. |
 | `tables` | none | List[str] | Sorted table names. |
 | `layout_of` | `name: str` | str | `"nsm"` or `"dsm"`. |
+| `constraints` | `table: str` | `tuple[tuple[str, ...], tuple[ForeignKey, ...]]` | Primary-key columns and foreign-key definitions. |
+| `add_primary_key` | `table: str`, `columns: Sequence[str]` | None | Validates existing keys and creates a unique B+ Tree. |
+| `drop_primary_key` | `table: str` | None | Removes the unreferenced primary-key constraint and its backing index. |
+| `add_foreign_key` | `table: str`, `foreign_key: ForeignKey` | None | Validates existing rows and persists a reference to a complete primary key. |
+| `drop_foreign_key` | `table: str`, `columns: Sequence[str]` | None | Removes the foreign key identified by its child column list. |
+| `truncate_table` | `name: str` | int | Removes all rows using the table adapters, maintaining indexes and object reference counts; returns the number deleted. |
+| `alter_table` | `name: str`, keyword-only `add: Optional[Column] = None`, `drop: Optional[str] = None` | None | Adds a column or drops an independent column. Copies rows into a replacement layout and rebuilds indexes. Existing table handles see the replacement schema; physical RIDs may change. |
 | `set_replacement_policy` | `name: str`, `**options` | None | Switches the policy at runtime; resident pages are kept. |
 | `replacement_policies` | none (static) | List[str] | Available policy names. |
 | `create_index` | `table: str`, `columns: Union[str, Sequence[str]]`, `name: Optional[str] = None`, `kind: str = "auto"`, `unique: bool = False`, `workload: Optional[WorkloadProfile] = None`, `**options` | str | Creates and populates a B+ Tree, LSM Tree or automatically selected index. Unique indexes use B+ Trees. |
-| `drop_index` | `name: str` | None | Drops an index and its storage. |
+| `drop_index` | `name: str` | None | Drops an index and its storage. A primary-key backing index is managed through `drop_primary_key`. |
 | `index_info` | `table: Optional[str] = None` | `List[dict]` | Returns index definitions, selection decisions and statistics, optionally filtered to one table. |
 | `objects` | property | ObjectStore | Lazily opens the database's object store. |
 | `object_columns` | `table: str` | `List[str]` | Returns declared object-reference columns. |
 | `recount_objects` | none | dict | Recomputes object reference counts from table contents and frees unreferenced objects. |
+| `execute` | `statement: str or Statement`, `params: Sequence or Mapping or None = None`, keyword-only `options: QueryOptions or None = None` | QueryResult | Parses and runs SQL or a prebuilt AST. Parameters bind literal values. |
+| `explain` | `statement: str or Query`, `params=None`, keyword-only `options=None`, `analyze: bool = False` | QueryPlan | Plans SELECT; with `analyze=True`, runs it and returns observed operator statistics. |
+| `model` | `table: str`, `alias: Optional[str] = None` | Model | Returns a bound ORM model for an existing table. |
 | `stats` | none | dict | Pool/disk counters, replacement policy, frames/pages, index statistics and object counters. |
 | `reset_stats` | none | None | Zeroes the pool and disk counters. |
 | `checkpoint` | none | None | Persists table metadata, writes every dirty page and syncs the file. |
@@ -148,12 +164,42 @@ Provides object-reference semantics for declared table columns. It wraps a `Stor
 | `drop` | none | None | Drops the wrapped table and releases references held by its rows. |
 | `references` | none | `List[str]` | Lists object references found in the declared columns. |
 | `get` | `rid: Any` | Tuple | Reads a row. |
+| `get_projected` | `rid: Any`, `columns: Sequence[str]` | Tuple | Forwards projected point retrieval to the underlying layout. |
 | `scan` | `columns: Optional[Sequence[str]] = None` | `Iterator[Tuple[Any, Tuple]]` | Scans rows, optionally projecting columns. |
 | `count` | none | int | Live row count. |
 | `page_count` | none | int | Underlying table page count. |
 | `flush_meta` | none | None | Flushes underlying table metadata. |
 
 `create` and `open` are inherited interface placeholders and are not entry points for this wrapper; create tables through `Database.create_table()`.
+
+#### Module `coredb.api.constraint_table`
+
+**Class `ConstraintTable(StorageLayout)`**: the outer table adapter returned by `Database.table()` and
+`Database.create_table()`. `ConstraintTable(wrapped: StorageLayout, name: str, database: Database)`.
+The adapter delegates to the existing object-reference and indexed-table adapters; when no constraints
+are declared, writes take their ordinary storage path.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `wrapped` | StorageLayout | ObjectTable or IndexedTable. |
+| `name` | str | Catalog table name. |
+| `database` | Database | Owner providing persistent constraint metadata and primary-key indexes. |
+| `schema`, `header_page_id`, `layout_name` | properties | Current underlying layout's schema, header id and layout. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `insert`, `insert_many` | `row: Sequence`, `rows: Iterable[Sequence]` | rid, list[rid] | Validate primary-key values and parent existence, then insert. |
+| `update` | `rid`, `row: Sequence` | rid | Validate the new keys and restrict changes to referenced primary keys. |
+| `update_column` | `rid`, `column: str`, `value` | None | Enforce the same rules before forwarding a layout-specific update. |
+| `delete` | `rid` | None | Restrict deletion of referenced keys before delegating. |
+| `truncate` | none | int | Check external references and delete rows while retaining the schema, constraints and indexes. |
+| `get`, `get_projected`, `scan` | Same as StorageLayout | tuple or iterator | Delegate the read operation. |
+| `count`, `page_count`, `flush_meta`, `drop` | none | int or None | Delegate the underlying table lifecycle. |
+
+Create/open through Database. Primary keys use a unique B+ Tree and require all key values to be non-NULL.
+Foreign keys support composite keys and self-references, with immediate RESTRICT behavior and nullable child
+keys (any NULL component exempts that row from the foreign-key check). The parent must declare the referenced
+primary key. Direct writes, SQL and ORM share the same enforcement.
 
 ---
 
@@ -274,9 +320,10 @@ Table storage models. Exports `StorageLayout`, `NSMTable`, `DSMTable`, `LAYOUTS`
 | `insert` | `row: Sequence` | rid | Adds a row. |
 | `insert_many` | `rows: Iterable[Sequence]` | List[rid] | Adds several rows. |
 | `get` | `rid` | Tuple | Reads a row; `RecordNotFoundError` if absent. |
+| `get_projected` | `rid`, `columns: Sequence[str]` | Tuple | Returns only requested attributes, in order. NSM uses row retrieval; DSM overrides this with column-level retrieval. |
 | `update` | `rid`, `row: Sequence` | rid | Replaces a row; returns its (possibly new) rid. |
 | `delete` | `rid` | None | Removes a row. |
-| `scan` | `columns: Optional[Sequence[str]] = None` | Iterator[Tuple[rid, Tuple]] | Yields `(rid, row)`; `columns` projects and reorders the output. |
+| `scan` | `columns: Optional[Sequence[str]] = None` | Iterator[Tuple[rid, Tuple]] | Yields `(rid, row)`; `columns` projects and reorders the output. An empty mask yields live RIDs and empty tuples. |
 | `count` | none | int | Live rows. |
 | `page_count` | none | int | Pages used by the table. |
 | `flush_meta` | none | None | Writes in-memory counters to the header page. |
@@ -373,6 +420,7 @@ Internal constants: `_HDR`, `_MAGIC = b"DSMH"`, `_IDS_OFF` (table header page) a
 * `insert_many` appends column by column; `update` returns the same rid.
 * `delete` is logical: the first delete creates the hidden `__deleted__` column; `sort_by` removes deleted rows for good.
 * `scan(columns)` reads only the pages of the requested columns.
+* `get_projected(rid, columns)` reads the selected column pages; an empty scan mask reads only row-liveness metadata.
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
@@ -498,7 +546,7 @@ Internal: `_REGISTRY` maps names (and aliases `"lruk"`, `"lru_k"`, `"twoq"`) to 
 
 ### Sub-package `coredb.catalog`
 
-Column types, schemas, row encoding and the persistent table catalog. Exports `Column`, `DataType`, `Schema`, `encode_row`, `decode_row`.
+Column types, schemas, row encoding and the persistent table catalog. Exports `Column`, `DataType`, `Schema`, `ForeignKey`, `encode_row`, `decode_row`.
 
 #### Module `coredb.catalog.types`
 
@@ -587,9 +635,19 @@ Internal constants: `_HDR`, `_MAGIC = b"CATP"` (catalog page layout).
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `init_root` | `pool: BufferPool` (classmethod) | int | Creates an empty catalog root page and returns its id. |
-| `load` | none | dict | `{"tables": {name: {"layout": str, "header_page": int, "schema": list}}}`. |
+| `load` | none | dict | Catalog document with table layout, header page, schema, optional object columns, primary key/index, foreign keys, and database indexes/object metadata. |
 | `save` | `obj: dict` | None | Rewrites the catalog, growing or shrinking the page chain as needed. |
 
+#### Module `coredb.catalog.constraints`
+
+**Class `ForeignKey`** (frozen dataclass): `ForeignKey(columns: tuple[str, ...], table: str, references: tuple[str, ...])`.
+Its attributes are ordered child column names (`columns`), parent table name (`table`), and ordered parent
+primary-key column names (`references`). The column sequences are normalized to tuples at construction.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `to_dict` | none | dict | JSON-compatible definition for catalog persistence. |
+| `from_dict` | `data: dict` (classmethod) | ForeignKey | Reconstructs a persisted definition. |
 
 ---
 
@@ -713,7 +771,7 @@ Page-oriented B+ Tree. Nodes are stored in the database file through the shared 
 | `search` | `key: bytes` | `List[bytes]` | Returns all record ids for an exact key. |
 | `contains` | `key: bytes` | bool | Tests whether the key exists. |
 | `range` | `low=None`, `high=None`, `include_low=True`, `include_high=True`, `reverse=False` | `Iterator[Entry]` | Scans linked leaves in key order or reverse order. |
-| `bulk_load` | `entries: Iterable[Entry]` | None | Builds a tree from sorted entries using `BULK_FILL`. |
+| `bulk_load` | `entries: Iterable[Entry]` | None | Builds a tree from sorted entries using `BULK_FILL` and records the distinct-key count. |
 | `estimate_range` | `low=None`, `high=None`, `include_low=True`, `include_high=True` | int | Estimates range cardinality using positions in the tree. |
 | `analyze` | none | dict | Scans leaves to calculate and persist the number of distinct keys. |
 | `statistics` | none | dict | Returns type, entries, distinct keys, height, pages and size in bytes. |
@@ -725,7 +783,7 @@ Page-oriented B+ Tree. Nodes are stored in the database file through the shared 
 
 #### Module `coredb.index.lsm`
 
-Log-structured merge-tree index. Writes are appended to a write-ahead log and applied to an in-memory MemTable. MemTables are flushed into sorted-string-table (SSTable) files; size-tiered compaction merges runs and removes obsolete entries. Files are stored in the directory supplied to the constructor.
+Log-structured merge-tree index. Writes are appended to a write-ahead log and applied to an in-memory MemTable. MemTables are flushed into sorted-string-table (SSTable) files; size-tiered compaction merges runs and removes obsolete entries. Files are stored in the directory supplied to the constructor. Atomic file publication retries transient Windows sharing failures; unpublished flushes and compactions retain their prior logical state for a subsequent retry.
 
 **Class `LSMTree(Index)`**:
 
@@ -877,7 +935,7 @@ Owns index definitions and live index instances, creates and opens index structu
 
 #### Module `coredb.index.indexed_table`
 
-Wraps a `StorageLayout` and maintains its indexes across row mutations. `Database.table()` returns this adapter for indexed tables. It also forwards layout-specific methods to the wrapped layout.
+Wraps a `StorageLayout` and maintains its indexes across row mutations. The database's table-adapter chain delegates row mutations to this adapter. It also forwards layout-specific methods to the wrapped layout.
 
 **Class `IndexedTable(StorageLayout)`**: indexed table adapter.
 
@@ -906,6 +964,7 @@ Wraps a `StorageLayout` and maintains its indexes across row mutations. `Databas
 | `sort_by` | `column: str`, `descending: bool = False` | None | Forwards the layout sort and rebuilds indexes because row positions may change. |
 | `rebuild_indexes` | none | None | Rebuilds every index from the wrapped table's current contents. |
 | `get` | `rid: Any` | Tuple | Reads a row. |
+| `get_projected` | `rid: Any`, `columns: Sequence[str]` | Tuple | Forwards projected point retrieval to the underlying layout. |
 | `scan` | `columns: Optional[Sequence[str]] = None` | `Iterator[Tuple[Any, Tuple]]` | Scans rows, optionally projecting columns. |
 | `count` | none | int | Live row count. |
 | `page_count` | none | int | Pages used by the table. |
@@ -1022,6 +1081,330 @@ Encryption interfaces and implementations for object payloads. These hooks do no
 
 ---
 
+### Sub-package `coredb.query`
+
+The query layer consumes the existing database catalog and storage adapters. SQL and ORM construct the
+same immutable syntax trees. SELECT compilation resolves qualified columns, plans access paths and joins,
+and composes physical operators. Mutations dispatch through `Database.table()`, so index and object
+reference maintenance and key constraints apply to each row.
+
+#### Supported SQL
+
+| Statement or clause | Syntax |
+|---|---|
+| SELECT | `SELECT [DISTINCT] expr [AS alias], ... [FROM table [AS alias]] [WHERE predicate] [GROUP BY expr, ...] [HAVING predicate] [ORDER BY expr [ASC\|DESC], ...] [LIMIT n] [OFFSET n]`. |
+| JOIN | `[INNER\|LEFT [OUTER]\|RIGHT [OUTER]\|FULL [OUTER]] JOIN table ON predicate`, `CROSS JOIN table`, and comma-separated sources. |
+| UNION | `SELECT ... UNION [ALL] SELECT ...`, with final ORDER BY/LIMIT/OFFSET. |
+| DML | `INSERT INTO table [(columns)] VALUES (expr, ...), ...`; `UPDATE table SET column = expr, ... [WHERE predicate]`; `DELETE FROM table [WHERE predicate]`. |
+| Table DDL | `CREATE TABLE name (column TYPE [NOT NULL] [PRIMARY KEY] [REFERENCES parent (...)], ..., [PRIMARY KEY (...)], [FOREIGN KEY (...) REFERENCES parent (...)]) [LAYOUT nsm\|dsm]`. |
+| Index DDL | `CREATE [UNIQUE] INDEX name ON table (columns) [USING auto\|btree\|lsm]`; `DROP INDEX name`. |
+| Other table DDL | `DROP TABLE name`, `TRUNCATE [TABLE] name`, `ALTER TABLE name ADD [COLUMN] column TYPE [NOT NULL]`, `ALTER TABLE name DROP [COLUMN] column`, `ALTER TABLE name ADD PRIMARY KEY (...)`, `ALTER TABLE name DROP PRIMARY KEY`, `ALTER TABLE name ADD FOREIGN KEY (...) REFERENCES parent (...)`, `ALTER TABLE name DROP FOREIGN KEY (...)`. |
+| Arithmetic | Unary `+`, `-`, then `*`, `/`, `%`, then `+`, `-`. |
+| Predicates | `=`, `!=`, `<>`, `<`, `>`, `<=`, `>=`, `LIKE`, `IN` (literal list or one-column SELECT), `BETWEEN`, `IS [NOT] NULL`, `EXISTS (SELECT ...)`, `NOT`, `AND`, `OR`. |
+| Functions | Aggregates `SUM`, `COUNT` (including `COUNT(*)`), `AVG`, `MIN`, `MAX`; aggregate `DISTINCT`; scalar `LENGTH`, `CONCAT`, `ROUND`, `CEIL`, `ABS`, `MOD`, `NOW`, `UPPER`, `LOWER`. |
+| Temporal expressions | `DATE 'YYYY-MM-DD'`, `TIMESTAMP 'ISO-8601'`, `INTERVAL 'n' DAY\|MONTH\|YEAR` for calendar arithmetic. Dates are UTC timestamps at midnight. |
+
+Keywords, types and built-in function names are uppercase. Unquoted identifiers are case-sensitive.
+Double quotes delimit identifiers, single quotes delimit text, and doubled quote characters escape quotes.
+The lexer supports line and block comments. A Pratt parser implements left-associative arithmetic and
+comparison precedence, with unary operators (including NOT) above binary operators, AND above OR and
+parentheses for explicit grouping. Use either positional `?` placeholders with a sequence or named
+`:parameter` placeholders with a mapping. Bound Python scalars are literal AST nodes, including
+NULL, boolean, integers, floats, Decimal, date/datetime, strings and bytes. Parameter markers and
+extra values are validated during parsing; a call accepts exactly one statement.
+
+NULL comparisons and boolean predicates follow three-valued logic; WHERE/HAVING/ON retain TRUE.
+Aggregates ignore NULL values except COUNT(*) and return NULL for empty SUM/AVG/MIN/MAX.
+GROUP BY and DISTINCT combine equal keys, ORDER BY supports aliases and positions, and NULLs sort last.
+Unqualified ambiguous columns and ungrouped SELECT columns produce query errors. Table names
+and column names must resolve in the current query scope or an enclosing correlated subquery.
+SQL types are the existing `DataType` types, with DATE mapped to TIMESTAMP.
+
+DDL uses immediate primary and foreign keys with RESTRICT semantics. Column additions to populated
+tables must be nullable; columns referenced by indexes, keys or object declarations must be released
+from those dependencies before dropping them. There is no general SQL default-expression or cascade
+action grammar. The supported query form uses base-table sources and correlated EXISTS/IN subqueries.
+SQL transaction syntax, concurrent statement isolation and crash-atomic multi-row mutations are
+outside this query layer. Each committed row follows the guarantees of its underlying table adapters.
+
+#### Module `coredb.query.ast`
+
+Frozen dataclasses for statements and expressions. `Statement` is the union of Query, Insert,
+Update, Delete, CreateTable, CreateIndex, Drop, Truncate and AlterTable.
+
+| Class | Fields and defaults |
+|---|---|
+| `Expr` | `op: str`, `args: tuple[Expr, ...] = ()`, `value: Any = None`. Structural equality/hash preserve literal types; column values are (qualifier, name). |
+| `Item` | `expr: Expr`, `alias: str or None = None`. |
+| `Source` | `table: str`, `alias: str or None = None`; property `name` is alias or table. |
+| `Join` | `source: Source`, `on: Expr`, `kind: str = "INNER"`. |
+| `Order` | `expr: Expr`, `descending: bool = False`. |
+| `Select` | `items: tuple[Item, ...]`, `source: Source or None = None`, `joins: tuple[Join, ...] = ()`, `where: Expr or None = None`, `group_by: tuple[Expr, ...] = ()`, `having: Expr or None = None`, `distinct: bool = False`. |
+| `Query` | `select: Select`, `unions: tuple[tuple[bool, Select], ...] = ()` (boolean selects UNION ALL), `order_by: tuple[Order, ...] = ()`, `limit: int or None = None`, `offset: int = 0`. |
+| `Insert` | `table: str`, `columns: tuple[str, ...]`, `rows: tuple[tuple[Expr, ...], ...]`. |
+| `Update` | `table: str`, `assignments: tuple[tuple[str, Expr], ...]`, `where: Expr or None = None`. |
+| `Delete` | `table: str`, `where: Expr or None = None`. |
+| `CreateTable` | `name: str`, `columns: tuple[Column, ...]`, `primary_key: tuple[str, ...] = ()`, `foreign_keys: tuple[ForeignKey, ...] = ()`, `layout: str or None = None`. |
+| `CreateIndex` | `name: str`, `table: str`, `columns: tuple[str, ...]`, `unique: bool = False`, `kind: str = "auto"`. |
+| `Drop` | `kind: str` (TABLE or INDEX), `name: str`. |
+| `Truncate` | `table: str`. |
+| `AlterTable` | `table: str`, `action: str`, `value: Column or str or tuple[str, ...] or ForeignKey`. |
+
+| Function | Parameters | Returns |
+|---|---|---|
+| `literal` | `value: Any` | Expr |
+| `column` | `name: str`, `qualifier: str or None = None` | Expr |
+
+#### Module `coredb.query.lexer`
+
+Global `KEYWORDS: frozenset[str]` holds the reserved SQL vocabulary.
+**Class `Token`** (frozen dataclass) has `kind: str`, `value: object`, `line: int` and `column: int`.
+`tokenize(sql: str) -> list[Token]` scans SQL text and appends an EOF token, raising QuerySyntaxError
+at an unexpected character, malformed literal or unterminated quote/comment.
+
+#### Module `coredb.query.parser`
+
+Globals `FUNCTIONS` and `AGGREGATES` are frozensets of supported built-in and aggregate names.
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `parse` | `sql: str`, `params: Sequence or Mapping or None = None` | Statement | Parse one complete statement, binding placeholders to literal AST values. |
+| `bound_literal` | `value` | Expr | Validates the Python scalar type and creates a literal expression. |
+
+**Class `Parser`**: `Parser(sql: str, params=None)`. Attributes `tokens`, `pos`, `params`,
+`used` (named parameters), `param_pos` (positional parameter count), and current `token` property.
+
+| Method | Parameters | Returns |
+|---|---|---|
+| `accept`, `expect` | `kind: str` | bool, token value |
+| `error` | `message: str`, `token=None` | raises QuerySyntaxError |
+| `name`, `names` | none | str, tuple[str, ...] |
+| `comma_list` | `fn` | tuple |
+| `parameter` | `name` | Expr |
+| `parse` | none | Statement |
+| `query`, `select`, `source` | none | Query, Select, Source |
+| `optional_where` | none | Expr or None |
+| `nonnegative_integer` | none | int |
+| `expression` | `minimum: int = 0` | Expr |
+| `atom` | none | Expr |
+| `column_definition` | none | tuple[Column, bool, ForeignKey or None] |
+| `foreign_key` | `columns: tuple[str, ...]` | ForeignKey |
+| `create` | none | CreateTable or CreateIndex |
+
+#### Module `coredb.query.expressions`
+
+Expression binding, dependency discovery, SQL truth semantics, vector evaluation and incremental
+aggregation. `Field` is a (qualifier, column-name) tuple.
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `walk` | `expr: Expr or None` | iterator[Expr] | Traverse an expression tree. |
+| `references` | `expr` | set[Field] | Referenced columns. |
+| `has_aggregate`, `has_subquery` | `expr` | bool | Detect aggregates or nested queries. |
+| `conjunction`, `combine` | `expr`, `exprs: list[Expr]` | list[Expr], Expr or None | Split/recombine AND predicates. |
+| `bind` | `expr: Expr`, `fields: tuple[Field, ...]`, `outer: tuple[Field, ...] = ()`, `allow_aggregate: bool = False` | Expr | Resolve column names and validate function arity and aggregate context. |
+| `grouped` | `expr: Expr`, `keys: tuple[Expr, ...]` | bool | Check grouping legality. |
+| `truth` | `value` | bool or None | SQL truth value. |
+| `apply` | `expr: Expr`, `values: tuple`, `now: datetime` | Any | Evaluate a scalar expression on already evaluated values. |
+| `format_expr` | `expr: Expr` | str | Readable plan expression. |
+| `fold` | `expr: Expr`, `decisions: list[str]`, `now: datetime` | Expr | Fold deterministic literal expressions and append decision messages. |
+
+**Class `Interval`** (frozen dataclass) has `amount: int` and `unit: str`. `shift(dt: datetime, sign: int) -> datetime`
+performs calendar arithmetic, clamping month-end dates.
+
+**Class `EvaluationStats`** holds `vector_calls: int = 0` and `cache_hits: int = 0`.
+
+**Class `AggregateState`**: `AggregateState(expression: Expr)` accumulates one aggregate.
+Attributes `name`, `seen` (optional DISTINCT set), `count`, `total`, and `extreme`.
+`add(value)` updates its state; `result()` returns its final scalar.
+
+**Class `Evaluator`**:
+`Evaluator(fields, rows: list[tuple], now: datetime, outer: dict[Field, object], subquery: Callable, cse: bool, stats: EvaluationStats)`.
+Attributes `positions` (field-to-column offsets), `rows`, `now`, `outer`, `subquery`, `cse`, `stats`,
+`cache` (expression vectors), `aggregate_cache` and `completed_aggregates`.
+`vector(expr: Expr) -> list` evaluates a batch with expression reuse when enabled.
+`group(expr: Expr)` evaluates a grouped output expression using completed aggregate states.
+
+#### Module `coredb.query.optimizer`
+
+Access selection compares scan page costs against estimated index-range cardinalities, index traversal
+and RID-fetch costs. Independent predicates may use different indexes, with RID intersection before row
+retrieval. Composite prefixes are considered only when omitted suffix values cannot exclude valid rows.
+Residual predicates are always checked. Join estimation uses table counts, available distinct-key statistics,
+DSM integer min/max metadata and fallback selectivity estimates.
+
+**Class `IndexAccess`** (dataclass) has `index: ManagedIndex`, `equals: tuple`, `conditions: tuple` and
+`estimated_rows: float`. `rids()` invokes the underlying managed index.
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `choose_access` | `db, source, predicates, columns, options, decisions` | tuple[list[IndexAccess], float, float] | Select indexes (empty means sequential scan), estimate cardinality and cost. |
+| `residual_filters` | `predicates, alias, accesses` | list[Expr] | Predicates not guaranteed by chosen bounds, used to estimate remaining selectivity. |
+| `column_distinct` | `db, source, columns` | dict[Field, float] | Distinct-value estimates from index and layout metadata. |
+| `selectivity` | `predicates: list[Expr], total: float` | float | Estimated cardinality after filtering. |
+| `equijoin_keys` | `condition: Expr, left, right` | list[tuple[Field, Field]] | Identify equijoin keys from AND-conjuncts. |
+| `join_cost` | `left, right, keys, requested` | tuple[str, float, float, dict] | Selected algorithm, row estimate, local cost and considered alternatives. Non-equijoins use nested loops. |
+
+Costs are relative estimates, in units combining page access and Python expression/tuple processing.
+Inner joins use greedy restrictive-first ordering based on estimated input and output sizes and costs.
+Outer joins retain their logical order. Projection masks include columns needed for output, filters,
+joins, grouping and ordering. Correlated subqueries conservatively retain outer columns for correctness.
+
+#### Module `coredb.query.operators`
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `batches` | `rows: Iterable[tuple]`, `size: int or None` | Iterator[list[tuple]] | Chunk rows by the fixed size, or materialize a single list when size is None. |
+| `hash_lookup` | `rows, positions` | dict | Build hash buckets of row positions for non-NULL join keys. |
+| `probe_hash` | `lookup, row, positions` | Iterable[int] | Candidate matching build-row positions. |
+| `candidate_pairs` | `left: list[tuple], right: list[tuple], method: str, left_keys: list[int], right_keys: list[int]` | iterator[tuple[int, int]] | Enumerate nested-loop, hash or sort-merge candidate pairs. The executor checks the complete ON expression. |
+
+**Class `Operator`** (dataclass) has `plan: PlanNode`, `fields: tuple[Field, ...]`,
+`produce: Callable[[], Iterator[list[tuple]]]`, and `distinct: dict[Field, float]`.
+`run() -> Iterator[list[tuple]]` records actual row counts, batch counts and inclusive elapsed/CPU
+time as batches are produced. `rows() -> Iterator[tuple]` flattens its batches.
+
+#### Module `coredb.query.executor`
+
+**Class `QueryExecutor`**: `QueryExecutor(db, options: QueryOptions or None = None, now: datetime or None = None, outer: dict or None = None)`.
+Attributes `db`, `options`, `now` (constant per statement), `outer` (correlated bindings),
+`decisions`, `eval_stats` and `size` (batch size or None).
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `evaluator` | `fields, rows` | Evaluator | Build an expression-evaluation context. |
+| `expression` | `expr, fields=(), aggregate=False` | Expr or None | Bind and optionally fold an expression. |
+| `compile` | `query: Query` | tuple[Operator, tuple[str, ...]] | Compile a physical plan and output labels. |
+| `explain` | `query: Query` | QueryPlan | Return the selected physical plan without executing its operators. |
+| `execute` | `query: Query` | QueryResult | Execute operators and collect result rows and measured plan statistics. |
+
+Physical operators include Values, SequentialScan, IndexScan, MultiIndexScan, PushedFilter, Filter,
+Project, HashJoin, SortMergeJoin, NestedLoopJoin, Aggregate, Distinct, Sort, UnionAll, Trim and Limit.
+Hash joins build one input and probe in batches. Nested-loop joins materialize the inner input and
+process outer batches; sort-merge sorts both inputs. Aggregation maintains incremental per-group state.
+Vectorized mode passes fixed-size batches with expression vectors and bounded join candidate batches.
+Materialized mode passes complete intermediate lists. Sort and DISTINCT may require memory proportional
+to their inputs; final query results are collected in memory in either mode. Plain SELECT LIMIT can
+propagate a row goal to the scan. This is pure-Python batching; there are no native SIMD kernels.
+
+#### Module `coredb.query.statements`
+
+`execute_statement(db, statement: Statement, options: QueryOptions or None = None) -> QueryResult`
+dispatches SQL and ORM ASTs. UPDATE evaluates assignments from the original row and collects matching
+RIDs before mutation. DELETE also collects RIDs before deleting. INSERT maps named columns to schema
+positions (omitted columns receive NULL). DML and DDL call Database/table methods; query expressions
+never generate executable SQL text.
+
+#### Module `coredb.query.plan`
+
+**Class `QueryOptions`** (frozen dataclass):
+
+| Attribute | Type | Default | Description |
+|---|---|---|---|
+| `mode` | str | `"vectorized"` | `"vectorized"` or `"materialized"`. |
+| `batch_size` | int | 1024 | Positive batch size for vectorized execution. |
+| `use_indexes` | bool | True | Enable cost-based index selection and RID intersection. |
+| `predicate_pushdown` | bool | True | Apply safe single-table predicates during base retrieval. |
+| `projection_pruning` | bool | True | Fetch only referenced columns. |
+| `constant_folding` | bool | True | Evaluate deterministic literal expressions during compilation. |
+| `common_subexpressions` | bool | True | Reuse repeated expression vectors in a batch. |
+| `join_reordering` | bool | True | Cost-based inner-join order. |
+| `join_algorithm` | str | `"auto"` | `"auto"`, `"hash"`, `"sort_merge"` or `"nested_loop"`. |
+
+**Class `PlanNode`** (dataclass):
+`PlanNode(operator: str, estimated_rows: float, estimated_cost: float, details: dict = {}, children: list[PlanNode] = [], actual_rows: int = 0, batches: int = 0, elapsed_seconds: float = 0.0, cpu_seconds: float = 0.0)`.
+Each node contains cumulative estimated cost including descendants and inclusive operator timings.
+`to_dict() -> dict` serializes the tree; `walk()` traverses it in pre-order.
+
+**Class `QueryPlan`** (dataclass):
+`QueryPlan(root: PlanNode, options: QueryOptions, decisions: list[str] = [], executed: bool = False, metrics: dict = {})`.
+`metrics` contains statement wall and CPU time, expression calls/cache hits, total operator batches,
+intermediate rows and changes in shared pool and disk counters after execution.
+`to_dict() -> dict` returns structured plan data; `visualize() -> str` and `str(plan)` render the textual
+operator tree with estimated/actual rows and optimizer decisions.
+
+**Class `QueryResult`** (dataclass):
+`QueryResult(columns: tuple[str, ...] = (), rows: list[tuple] = [], rowcount: int = 0, plan: QueryPlan or None = None)`.
+SELECT returns tuple rows, column labels and its executed plan. DML returns affected-row counts; DDL normally
+returns an empty result. `dicts() -> list[dict]` maps labels to row values (unique labels required).
+Iteration and `len(result)` operate on result rows.
+
+#### Module `coredb.query.orm`
+
+The object-relational interface builds the same AST as SQL. A model represents a table; column
+expressions are validated against its schema. Python arguments become literal values.
+
+**Class `Expression`**: `Expression(node: Expr)`, with attribute `node`. Python comparisons,
+arithmetic, unary minus, `&`, `|` and `~` compose expressions. Use parentheses when combining
+predicates; Python boolean coercion is rejected. Comparing a column to None constructs IS NULL
+or IS NOT NULL.
+
+| Method | Parameters | Returns |
+|---|---|---|
+| `like` | `pattern` | Expression |
+| `between` | `low, high` | Expression |
+| `in_` | `values: Iterable or ORMQuery` | Expression |
+| `is_null`, `is_not_null` | none | Expression |
+| `as_` | `alias: str` | Item |
+| `asc`, `desc` | none | Order |
+
+`func(name: str, *args, distinct=False) -> Expression` constructs a validated built-in function call.
+`func("COUNT")` represents COUNT(*).
+
+**Class `ColumnNamespace`**: `ColumnNamespace(model)`; attribute and item indexing resolve a
+model's column names to Expression objects. **Class `Record(dict)`** represents a named relational
+record and supports item or attribute access to its fields.
+
+**Class `Model`**: `Model(db, table: str, alias: str or None = None)`.
+Attributes `db`, `source: Source`, `c: ColumnNamespace` and the `schema` property.
+
+| Method | Parameters | Returns |
+|---|---|---|
+| `alias` | `name: str` | Model |
+| `select` | `*expressions` (defaults to all model columns) | ORMQuery |
+| `all` | `options=None` | list[Record] |
+| `filter` | `**values` | ORMQuery |
+| `get` | `**values` | Record or None (raises QueryError for multiple matches) |
+| `insert` | `**values` | int |
+| `update` | `where: Expression or None = None, **values` | int |
+| `delete` | `where: Expression or None = None` | int |
+
+**Class `ORMQuery`** (frozen dataclass) has `model: Model` and `statement: Query`.
+The builder methods return new ORMQuery objects.
+
+| Method | Parameters | Returns |
+|---|---|---|
+| `where` | `predicate: Expression` | ORMQuery |
+| `join` | `model: Model, on: Expression, kind="INNER"` | ORMQuery |
+| `group_by`, `order_by` | `*expressions` | ORMQuery |
+| `having` | `expression` | ORMQuery |
+| `distinct` | none | ORMQuery |
+| `union` | `other: ORMQuery, all_rows: bool = False` | ORMQuery |
+| `exists` | none | Expression |
+| `limit` | `count: int, offset: int = 0` | ORMQuery |
+| `execute` | `options=None` | QueryResult |
+| `all` | `options=None` | list[Record] |
+| `first` | `options=None` | Record or None |
+| `explain` | `options=None, analyze=False` | QueryPlan |
+
+```python
+from coredb import Database, QueryOptions, func
+
+with Database("app.coredb") as db:
+    db.execute("CREATE TABLE accounts (id INTEGER PRIMARY KEY, label TEXT)")
+    db.execute("CREATE TABLE payments (id INTEGER PRIMARY KEY, account_id INTEGER REFERENCES accounts (id), amount DECIMAL(12,2)) LAYOUT dsm")
+    accounts, payments = db.model("accounts"), db.model("payments")
+    accounts.insert(id=1, label="Ada")
+    payments.insert(id=1, account_id=1, amount=20)
+    query = (accounts.select(accounts.c.label, func("SUM", payments.c.amount).as_("total"))
+             .join(payments, accounts.c.id == payments.c.account_id)
+             .group_by(accounts.c.label))
+    print(query.all(QueryOptions(batch_size=128)))
+    print(query.explain(analyze=True).visualize())
+```
+
+---
+
 ## Public API quick reference
 
 The top-level package re-exports the following names for application use:
@@ -1048,6 +1431,16 @@ from coredb import (
     NoEncryption,
     CallbackEncryptionHook,
     AuthenticatedStreamHook,
+    ForeignKey,
+    QueryOptions,
+    QueryResult,
+    QueryPlan,
+    Model,
+    ORMQuery,
+    Expression,
+    Record,
+    func,
+    parse,
 )
 ```
 

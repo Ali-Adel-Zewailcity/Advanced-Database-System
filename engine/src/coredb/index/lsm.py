@@ -38,6 +38,7 @@ import json
 import os
 import shutil
 import struct
+import time
 import zlib
 from bisect import bisect_left, bisect_right, insort
 from typing import Dict, Iterable, Iterator, List, Optional, Tuple
@@ -66,6 +67,18 @@ def _sst_name(n: int) -> str:
 def _fsync_file(f) -> None:
     f.flush()
     os.fsync(f.fileno())
+
+
+def _publish_file(source: str, target: str) -> None:
+    """Atomically publish a file, tolerating brief Windows sharing violations."""
+    for attempt in range(6):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 5:
+                raise
+            time.sleep(0.01 * 2 ** attempt)
 
 
 # ---- write-ahead log ---------------------------------------------------------------------
@@ -204,7 +217,7 @@ def _write_sst(path: str, items: Iterable[Tuple[bytes, bytes, int]], interval: i
         size = max_off + len(mb) + _FOOTER.size
         if fsync:
             _fsync_file(f)
-    os.replace(tmp, path)
+    _publish_file(tmp, path)
     return n, size
 
 
@@ -364,7 +377,7 @@ class LSMTree(Index):
             f.write(data)
             if self.fsync:
                 _fsync_file(f)
-        os.replace(tmp, self._path(_MANIFEST))
+        _publish_file(tmp, self._path(_MANIFEST))
         self.stats.bytes_written += len(data)
 
     # ---- modification -----------------------------------------------------------------------------
@@ -399,8 +412,18 @@ class LSMTree(Index):
         self._next_file += 1
         path = self._path(_sst_name(num))
         _, size = _write_sst(path, self._mem.items(), self.sparse_interval, self.fsync)
-        self._ssts.append(_SSTable(path, self.sparse_interval))
-        self._write_manifest()
+        table = _SSTable(path, self.sparse_interval)
+        self._ssts.append(table)
+        try:
+            self._write_manifest()
+        except OSError:
+            self._ssts.pop()
+            table.close()
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            raise
         self._wal.reset()
         self._mem.clear()
         self.stats.flushes += 1
@@ -447,13 +470,23 @@ class LSMTree(Index):
         self._next_file += 1
         path = self._path(_sst_name(num))
         n, size = _write_sst(path, merged, self.sparse_interval, self.fsync)
-        if n:
-            self._ssts[a:b] = [_SSTable(path, self.sparse_interval)]
-            self.stats.bytes_written += size
-        else:
+        replacement = [_SSTable(path, self.sparse_interval)] if n else []
+        if not n:
             os.remove(path)
-            self._ssts[a:b] = []
-        self._write_manifest()
+        self._ssts[a:b] = replacement
+        try:
+            self._write_manifest()
+        except OSError:
+            self._ssts[a:a + len(replacement)] = run
+            for table in replacement:
+                table.close()
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            raise
+        if n:
+            self.stats.bytes_written += size
         for s in run:                                         # only now are the old files unreferenced
             s.close()
             try:

@@ -6,10 +6,10 @@ from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from ...catalog.codec import decode_row, encode_row
 from ...catalog.schema import Schema
-from ...errors import CorruptDatabaseError, RecordNotFoundError
+from ...errors import CorruptDatabaseError, RecordNotFoundError, RecordTooLargeError
 from ..page import INVALID_PAGE_ID
 from .base import StorageLayout
-from .slotted_page import SLOT_SIZE, SlottedPage
+from .slotted_page import HEADER_SIZE, SLOT_SIZE, SlottedPage
 
 _HDR = struct.Struct("<4sIIQQ")   # magic, first_page, last_page, row_count, page_count
 _MAGIC = b"NSMH"
@@ -115,6 +115,8 @@ class NSMTable(StorageLayout):
     def update(self, rid: RID, row: Sequence) -> RID:
         pid, slot = rid
         rec = encode_row(self.schema, row)
+        if len(rec) > self.pool.page_size - HEADER_SIZE - SLOT_SIZE:
+            raise RecordTooLargeError("updated row cannot fit in one page")
         with self.pool.pin(pid, write=True) as f:
             sp = SlottedPage(f.data)
             if sp.get(slot) is None:

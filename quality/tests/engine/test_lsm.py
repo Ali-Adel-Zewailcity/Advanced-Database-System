@@ -330,3 +330,60 @@ def test_bad_arguments(d):
     with pytest.raises(IndexOperationError):
         t.insert(b"k", b"short")
     t.close()
+
+
+def test_manifest_publication_retries_transient_windows_sharing_error(d, monkeypatch):
+    t = make(d)
+    t.insert(b"a", rid(1))
+    replace = os.replace
+    attempts = 0
+
+    def transient(source, target):
+        nonlocal attempts
+        if os.path.basename(target) == "MANIFEST":
+            attempts += 1
+            if attempts == 1:
+                error = PermissionError("file temporarily busy")
+                error.winerror = 32
+                raise error
+        return replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", transient)
+        t.flush_memtable()
+    assert attempts == 2
+    t.close()
+    reopened = make(d)
+    assert list(reopened.range()) == [(b"a", rid(1))]
+    reopened.close()
+
+
+def test_failed_manifest_publication_leaves_flush_and_compaction_retryable(d, monkeypatch):
+    t = make(d)
+    t.insert(b"a", rid(1))
+
+    def fail():
+        raise OSError("manifest publication failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(t, "_write_manifest", fail)
+        with pytest.raises(OSError):
+            t.flush_memtable()
+    assert len(t._ssts) == 0 and len(t._mem) == 1
+    assert t.search(b"a") == [rid(1)]
+    t.flush_memtable()
+    t.insert(b"b", rid(2))
+    t.flush_memtable()
+    prior = list(t._ssts)
+    with monkeypatch.context() as patch:
+        patch.setattr(t, "_write_manifest", fail)
+        with pytest.raises(OSError):
+            t.compact_all()
+    assert t._ssts == prior
+    assert list(t.range()) == [(b"a", rid(1)), (b"b", rid(2))]
+    t.compact_all()
+    assert len(t._ssts) == 1
+    t.close()
+    reopened = make(d)
+    assert list(reopened.range()) == [(b"a", rid(1)), (b"b", rid(2))]
+    reopened.close()

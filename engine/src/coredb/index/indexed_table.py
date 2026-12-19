@@ -228,6 +228,9 @@ class IndexedTable(StorageLayout):
     def get(self, rid: Any) -> Tuple:
         return self.inner.get(rid)
 
+    def get_projected(self, rid: Any, columns: Sequence[str]) -> Tuple:
+        return self.inner.get_projected(rid, columns)
+
     def scan(self, columns: Optional[Sequence[str]] = None) -> Iterator[Tuple[Any, Tuple]]:
         return self.inner.scan(columns)
 

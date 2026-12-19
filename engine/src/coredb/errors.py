@@ -41,8 +41,6 @@ class CatalogError(DBError):
     """Unknown/duplicate table, bad layout name, ..."""
 
 
-# Milestone 2 additions
-
 class IndexOperationError(DBError):
     """An index operation was invalid (bad key, bad option, unsupported request)."""
 
@@ -80,3 +78,23 @@ class MutationRecoveryError(DBError):
     def __init__(self, message: str, *, committed: bool | None = None):
         super().__init__(message)
         self.committed = committed
+
+
+class QueryError(DBError):
+    """Invalid query, expression or execution option."""
+
+
+class QuerySyntaxError(QueryError):
+    """Lexical or grammatical error with a source location."""
+
+    def __init__(self, message: str, line: int, column: int):
+        self.line, self.column = line, column
+        super().__init__(f"SyntaxError at line {line}, col {column}: {message}")
+
+
+class ParameterError(QueryError):
+    """Missing, extra or unsupported query parameters."""
+
+
+class ConstraintError(SchemaError):
+    """Primary-key or foreign-key constraint violation."""

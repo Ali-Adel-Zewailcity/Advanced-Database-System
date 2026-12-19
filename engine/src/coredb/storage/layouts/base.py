@@ -34,6 +34,11 @@ class StorageLayout(ABC):
     @abstractmethod
     def get(self, rid: Any) -> Tuple: ...
 
+    def get_projected(self, rid: Any, columns: Sequence[str]) -> Tuple:
+        """Read only the requested attributes, in the requested order."""
+        row = self.get(rid)
+        return tuple(row[self.schema.index(name)] for name in columns)
+
     @abstractmethod
     def update(self, rid: Any, row: Sequence) -> Any:
         """Replace the row; returns the (possibly new) rid."""

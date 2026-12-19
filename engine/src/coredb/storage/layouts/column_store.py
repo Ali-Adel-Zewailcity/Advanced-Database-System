@@ -261,6 +261,8 @@ class ColumnStore:
     def set(self, row: int, raw: Any) -> None:
         k, pid, j = self._locate(row)
         col = self.column
+        if raw is not None and not col.is_fixed and len(col.encode_var(raw)) > self.ps - 20:
+            raise RecordTooLargeError(f"value of column {col.name!r} does not fit in a page")
         self.sort_state = SORT_NONE
         self.minmax_valid = False
         with self.pool.pin(pid, write=True) as f:

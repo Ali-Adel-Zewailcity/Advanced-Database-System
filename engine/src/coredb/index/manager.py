@@ -346,8 +346,7 @@ class IndexManager:
             raise IndexOperationError(f"invalid index name {name!r}")
         if name in self._by_name:
             raise CatalogError(f"index {name!r} already exists")
-        for c in columns:
-            table.schema.index(c)                          # SchemaError if the column does not exist
+        codec = KeyCodec(table.schema, columns, self.pool.page_size)
         decision = self.policy.choose((workload or WorkloadProfile()), unique)
         if kind == "auto":
             kind = decision.kind
@@ -359,7 +358,7 @@ class IndexManager:
                         RidCodec.kind_for_layout(table.layout_name), options=dict(options),
                         decision=decision.to_dict())
         structure = self._new_structure(defn)
-        m = self._make(defn, table, structure)
+        m = ManagedIndex(defn, structure, codec, RidCodec(defn.rid_kind))
         try:
             self._populate(m, table)
         except BaseException:

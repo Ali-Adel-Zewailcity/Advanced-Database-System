@@ -2,23 +2,28 @@
 model, create indexes, and control the buffer pool / replacement policy."""
 from __future__ import annotations
 
+from dataclasses import replace
+import hashlib
 from typing import Dict, List, Optional, Sequence, Union
 
 from ..buffer.buffer_pool import BufferPool
 from ..buffer.policies import available_policies
 from ..catalog.schema import Schema
+from ..catalog.constraints import ForeignKey
 from ..catalog.store import CatalogStore
 from ..catalog.types import Column
 from ..config import Config
-from ..errors import CatalogError, SchemaError
+from ..errors import CatalogError, ConstraintError, MutationRecoveryError, SchemaError
 from ..index.indexed_table import IndexedTable
 from ..index.manager import IndexDef, IndexManager, IndexSelectionPolicy, WorkloadProfile
+from ..index.keys import KeyCodec
 from ..objects.store import ObjectStore
 from ..security.hooks import EncryptionHook
 from ..storage.disk_manager import DiskManager
 from ..storage.layouts import StorageLayout, get_layout
 from ..storage.page import INVALID_PAGE_ID
 from .object_table import ObjectTable
+from .constraint_table import ConstraintTable
 
 
 class Database:
@@ -57,7 +62,7 @@ class Database:
     # previous session did not close properly: every index is rebuilt from its table, and the object
     # reference counts are recomputed from the tables (objects nobody references are freed, which also
     # reclaims the pages an interrupted `put` left behind).  Pages leaked by an interrupted index
-    # operation are not reclaimed: M1 has no page garbage collection.
+    # operation are not reclaimed because page garbage collection is unavailable.
     def _recover(self) -> None:
         was_clean = self._meta.get("clean", True)
         has_objects = "objects" in self._meta
@@ -96,12 +101,19 @@ class Database:
     # ---- DDL ---------------------------------------------------------------------
     def create_table(self, name: str, schema: Union[Schema, Sequence[Column]],
                      layout: Optional[str] = None,
-                     object_columns: Optional[Sequence[str]] = None) -> StorageLayout:
+                     object_columns: Optional[Sequence[str]] = None,
+                     primary_key: Optional[Sequence[str]] = None,
+                     foreign_keys: Optional[Sequence[ForeignKey]] = None) -> StorageLayout:
         """Create a table.  `object_columns` names VARCHAR / TEXT columns that hold object references
         (see `Database.objects`); the engine keeps the reference counts of those objects correct."""
         if name in self._meta["tables"]:
             raise CatalogError(f"table {name!r} already exists")
         schema = schema if isinstance(schema, Schema) else Schema(schema)
+        primary = (primary_key,) if isinstance(primary_key, str) else tuple(primary_key or ())
+        foreign = tuple(foreign_keys or ())
+        self._validate_keys(name, schema, primary, foreign)
+        if primary:
+            schema = Schema(replace(c, nullable=False) if c.name in primary else c for c in schema)
         obj_cols = list(object_columns or [])
         for c in obj_cols:
             if schema.column(c).type.value not in ("VARCHAR", "TEXT"):
@@ -117,6 +129,15 @@ class Database:
         self._catalog.save(self._meta)
         table = self._wrap(name, raw)
         self._open[name] = table
+        try:
+            if primary:
+                self.add_primary_key(name, primary)
+            if foreign:
+                entry["foreign_keys"] = [fk.to_dict() for fk in foreign]
+                self._catalog.save(self._meta)
+        except BaseException:
+            self.drop_table(name)
+            raise
         return table
 
     def _wrap(self, name: str, raw: StorageLayout) -> StorageLayout:
@@ -124,7 +145,7 @@ class Database:
         cols = self._meta["tables"][name].get("object_columns")
         if cols:
             table = ObjectTable(table, name, cols, lambda: self.objects)
-        return table
+        return ConstraintTable(table, name, self)
 
     def table(self, name: str) -> StorageLayout:
         if name in self._open:
@@ -142,6 +163,8 @@ class Database:
 
     def drop_table(self, name: str) -> None:
         t = self.table(name)
+        if any(child != name for child, _ in self._referencing(name)):
+            raise ConstraintError(f"table {name!r} is referenced by a foreign key")
         t.drop()                                   # drops the table's indexes first, then its pages
         del self._meta["tables"][name]
         self._open.pop(name, None)
@@ -152,6 +175,155 @@ class Database:
 
     def layout_of(self, name: str) -> str:
         return self._meta["tables"][name]["layout"]
+
+    def constraints(self, table: str) -> tuple[tuple[str, ...], tuple[ForeignKey, ...]]:
+        """Return the persisted primary key and foreign-key definitions."""
+        entry = self._meta["tables"].get(table)
+        if entry is None:
+            raise CatalogError(f"no such table {table!r}")
+        return tuple(entry.get("primary_key", ())), tuple(
+            ForeignKey.from_dict(fk) for fk in entry.get("foreign_keys", ()))
+
+    def _primary_index(self, table: str):
+        return self.indexes.get(self._meta["tables"][table]["primary_index"])
+
+    def _referencing(self, table: str):
+        for name in self.tables():
+            for fk in self.constraints(name)[1]:
+                if fk.table == table:
+                    yield name, fk
+
+    def _validate_keys(self, name, schema, primary, foreign):
+        if len(set(primary)) != len(primary):
+            raise ConstraintError("duplicate primary-key column")
+        for col in primary:
+            schema.index(col)
+        for fk in foreign:
+            if not fk.columns or len(set(fk.columns)) != len(fk.columns) or len(fk.columns) != len(fk.references):
+                raise ConstraintError("foreign key must have matching, distinct columns")
+            if fk.table == name:
+                parent_schema, parent_key = schema, primary
+            else:
+                parent_schema, parent_key = self.table(fk.table).schema, self.constraints(fk.table)[0]
+            if tuple(fk.references) != tuple(parent_key) or not parent_key:
+                raise ConstraintError("foreign key must reference the complete primary key")
+            for child, parent in zip(fk.columns, fk.references):
+                if schema.column(child).type != parent_schema.column(parent).type:
+                    raise ConstraintError("foreign-key column types must match")
+
+    def add_primary_key(self, table: str, columns: Sequence[str]) -> None:
+        t = self.table(table)
+        primary, foreign = self.constraints(table)
+        columns = (columns,) if isinstance(columns, str) else tuple(columns)
+        if primary or not columns:
+            raise ConstraintError("table already has a primary key or no columns were given")
+        self._validate_keys(table, t.schema, columns, foreign)
+        for _, values in t.scan(columns):
+            if any(v is None or v != v for v in values):
+                raise ConstraintError("primary key cannot contain NULL or NaN")
+        index_name = "_pk_" + hashlib.sha256(table.encode("utf-8")).hexdigest()[:32]
+        self.create_index(table, columns, name=index_name, kind="btree", unique=True)
+        entry = self._meta["tables"][table]
+        entry["primary_key"], entry["primary_index"] = list(columns), index_name
+        self._catalog.save(self._meta)
+
+    def drop_primary_key(self, table: str) -> None:
+        primary, _ = self.constraints(table)
+        if not primary:
+            raise ConstraintError("table has no primary key")
+        if list(self._referencing(table)):
+            raise ConstraintError("primary key is referenced by a foreign key")
+        entry = self._meta["tables"][table]
+        self.indexes.drop(entry["primary_index"])
+        entry.pop("primary_key")
+        entry.pop("primary_index")
+        self._catalog.save(self._meta)
+
+    def add_foreign_key(self, table: str, foreign_key: ForeignKey) -> None:
+        t = self.table(table)
+        primary, foreign = self.constraints(table)
+        if foreign_key in foreign:
+            raise ConstraintError("foreign key already exists")
+        self._validate_keys(table, t.schema, primary, (foreign_key,))
+        index = self._primary_index(foreign_key.table)
+        for _, values in t.scan(foreign_key.columns):
+            if all(v is not None for v in values) and not index.rids_for(values):
+                raise ConstraintError("existing row violates foreign key")
+        self._meta["tables"][table]["foreign_keys"] = [fk.to_dict() for fk in (*foreign, foreign_key)]
+        self._catalog.save(self._meta)
+
+    def drop_foreign_key(self, table: str, columns: Sequence[str]) -> None:
+        _, foreign = self.constraints(table)
+        columns = (columns,) if isinstance(columns, str) else tuple(columns)
+        matches = [fk for fk in foreign if fk.columns == columns]
+        if len(matches) != 1:
+            raise ConstraintError("foreign-key column list must identify exactly one constraint")
+        self._meta["tables"][table]["foreign_keys"] = [fk.to_dict() for fk in foreign if fk != matches[0]]
+        self._catalog.save(self._meta)
+
+    def truncate_table(self, name: str) -> int:
+        """Delete all rows, preserving the schema, indexes and object semantics."""
+        return self.table(name).truncate()
+
+    def alter_table(self, name: str, *, add: Optional[Column] = None, drop: Optional[str] = None) -> None:
+        """Add a nullable column or drop an unreferenced column, keeping indexes and references."""
+        if (add is None) == (drop is None):
+            raise SchemaError("specify exactly one column to add or drop")
+        t = self.table(name)
+        entry = self._meta["tables"][name]
+        primary, foreign = self.constraints(name)
+        old = t.inner
+        if add is not None:
+            if not add.nullable and t.count():
+                raise SchemaError("cannot add a NOT NULL column to a nonempty table")
+            schema = Schema((*t.schema.columns, add))
+            transform = lambda row: (*row, None)
+        else:
+            pos = t.schema.index(drop)
+            if (drop in primary or any(drop in fk.columns for fk in foreign)
+                    or drop in self.object_columns(name)
+                    or any(drop in m.columns for m in self.indexes.for_table(name))):
+                raise ConstraintError("cannot drop a column used by an index, key or object declaration")
+            schema = Schema(c for c in t.schema if c.name != drop)
+            transform = lambda row: row[:pos] + row[pos + 1:]
+        new = get_layout(t.layout_name).create(self.pool, schema)
+        try:
+            for _, row in old.scan():
+                new.insert(transform(row))
+            new.flush_meta()
+        except BaseException:
+            new.drop()
+            raise
+        indexes = list(self.indexes.for_table(name))
+        try:
+            for index in indexes:
+                index.codec = KeyCodec(schema, index.columns, self.pool.page_size)
+                self.indexes.rebuild(index, new)
+        except BaseException as original:
+            try:
+                for index in indexes:
+                    index.codec = KeyCodec(old.schema, index.columns, self.pool.page_size)
+                    if index.name in self.indexes.names():
+                        self.indexes.rebuild(index, old)
+                    else:
+                        # A failed rebuild may already have freed its B+ metadata
+                        # page. Never reopen that stale page id during recovery.
+                        if index.kind == "btree":
+                            index.defn.meta_page = None
+                        self.indexes.open(index.defn, old, rebuild=True)
+            except BaseException as recovery:
+                raise MutationRecoveryError("ALTER index rebuild and recovery failed", committed=None) from recovery
+            new.drop()
+            raise original
+        adapter = t.wrapped
+        indexed = adapter.wrapped if isinstance(adapter, ObjectTable) else adapter
+        indexed.inner, indexed.schema, indexed.header_page_id = new, schema, new.header_page_id
+        if isinstance(adapter, ObjectTable):
+            adapter.schema, adapter.header_page_id = schema, new.header_page_id
+            adapter._pos = [schema.index(c) for c in adapter.columns]
+        entry["schema"], entry["header_page"] = schema.to_dict(), new.header_page_id
+        self._catalog.save(self._meta)
+        old.drop()
 
     # ---- indexes -------------------------------------------------------------------
     def create_index(self, table: str, columns: Union[str, Sequence[str]], name: Optional[str] = None,
@@ -169,6 +341,8 @@ class Database:
         return m.name
 
     def drop_index(self, name: str) -> None:
+        if any(t.get("primary_index") == name for t in self._meta["tables"].values()):
+            raise ConstraintError("drop the primary-key constraint before dropping its index")
         self.indexes.drop(name)
 
     def index_info(self, table: Optional[str] = None) -> List[dict]:
@@ -193,6 +367,40 @@ class Database:
 
     def object_columns(self, table: str) -> List[str]:
         return list(self._meta["tables"][table].get("object_columns", []))
+
+    # ---- queries --------------------------------------------------------------------
+    def execute(self, statement, params=None, *, options=None):
+        """Execute one SQL statement or a query AST with safely bound parameters."""
+        from ..errors import ParameterError
+        from ..query.parser import parse
+        from ..query.statements import execute_statement
+
+        if isinstance(statement, str):
+            statement = parse(statement, params)
+        elif params is not None:
+            raise ParameterError("parameters can only be supplied to SQL text")
+        return execute_statement(self, statement, options)
+
+    def explain(self, statement, params=None, *, options=None, analyze=False):
+        """Return the physical plan for a SELECT, optionally with measured execution."""
+        from ..errors import ParameterError, QueryError
+        from ..query.ast import Query
+        from ..query.executor import QueryExecutor
+        from ..query.parser import parse
+
+        if isinstance(statement, str):
+            statement = parse(statement, params)
+        elif params is not None:
+            raise ParameterError("parameters can only be supplied to SQL text")
+        if not isinstance(statement, Query):
+            raise QueryError("EXPLAIN requires a SELECT query")
+        executor = QueryExecutor(self, options)
+        return executor.execute(statement).plan if analyze else executor.explain(statement)
+
+    def model(self, table: str, alias: Optional[str] = None):
+        """Return a database-bound ORM model for an existing table."""
+        from ..query.orm import Model
+        return Model(self, table, alias)
 
     def recount_objects(self) -> dict:
         """Recompute every object's reference count from the tables and free the objects nobody references."""

@@ -529,6 +529,7 @@ class BPlusTree(Index):
         size = HDR_SIZE
         prev: Optional[Entry] = None
         total = 0
+        distinct = 0
         for k, r in entries:
             k, r = bytes(k), bytes(r)
             self._check(k, r)
@@ -537,6 +538,8 @@ class BPlusTree(Index):
                     raise IndexOperationError("bulk_load entries must be strictly ascending")
                 if self.unique and k == prev[0]:
                     raise DuplicateKeyError(f"duplicate key in unique index {self.name!r}")
+            if prev is None or k != prev[0]:
+                distinct += 1
             prev = (k, r)
             rec = _LEAF_REC + len(k)
             if cur and size + rec > limit:
@@ -583,7 +586,7 @@ class BPlusTree(Index):
         self.root = level[0][0]
         self.height = height
         self._entries = total
-        self._distinct = None
+        self._distinct = distinct
         self.stats.inserts += total
         self._flush_meta()
 

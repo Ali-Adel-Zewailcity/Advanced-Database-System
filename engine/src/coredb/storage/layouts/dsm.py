@@ -17,7 +17,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from ...catalog.schema import Schema
 from ...catalog.types import Column, DataType
-from ...errors import CorruptDatabaseError, RecordNotFoundError, SchemaError
+from ...errors import CorruptDatabaseError, RecordNotFoundError, RecordTooLargeError, SchemaError
 from ..page import INVALID_PAGE_ID
 from .base import StorageLayout
 from .column_store import SORT_ASC, SORT_DESC, ColumnStore
@@ -74,7 +74,14 @@ class DSMTable(StorageLayout):
     # ---- conversions -------------------------------------------------------------
     def _to_raws(self, row: Sequence) -> List[Any]:
         self.schema.check_row(row)
-        return [None if v is None else c.to_storage(v) for c, v in zip(self.schema.columns, row)]
+        raws = [None if v is None else c.to_storage(v) for c, v in zip(self.schema.columns, row)]
+        for col, raw in zip(self.schema, raws):
+            if raw is not None:
+                if col.is_fixed:
+                    col.pack(raw)
+                elif len(col.encode_var(raw)) > self.pool.page_size - 20:
+                    raise RecordTooLargeError(f"value of column {col.name!r} does not fit in a page")
+        return raws
 
     def _from_raw(self, i: int, raw: Any) -> Any:
         c = self.schema.columns[i]
@@ -137,11 +144,21 @@ class DSMTable(StorageLayout):
         self._check_rid(rid)
         return tuple(self._from_raw(i, s.get(rid)) for i, s in enumerate(self._cols))
 
+    def get_projected(self, rid: int, columns: Sequence[str]) -> Tuple:
+        self._check_rid(rid)
+        indices = [self.schema.index(c) for c in columns]
+        return tuple(self._from_raw(i, self._cols[i].get(rid)) for i in indices)
+
     def scan(self, columns: Optional[Sequence[str]] = None) -> Iterator[Tuple[int, Tuple]]:
         idx = list(range(len(self._cols))) if columns is None else [self.schema.index(c) for c in columns]
         iters = [self._cols[i].iter_values() for i in idx]
         conv = [None if self.schema.columns[i].identity else self.schema.columns[i].from_storage for i in idx]
         dels = self._del.iter_values() if (self._del and self._deleted_count) else None
+        if not idx:
+            for rid in range(self._rows):
+                if dels is None or not next(dels):
+                    yield rid, ()
+            return
         rid = 0
         for vals in zip(*iters):
             if dels is not None and next(dels):
