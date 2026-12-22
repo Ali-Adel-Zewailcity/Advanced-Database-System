@@ -149,4 +149,9 @@ class AlterTable:
     value: Column | str | tuple[str, ...] | ForeignKey
 
 
-Statement = Query | Insert | Update | Delete | CreateTable | CreateIndex | Drop | Truncate | AlterTable
+@dataclass(frozen=True)
+class TransactionControl:
+    action: str                      # BEGIN | COMMIT | ROLLBACK
+
+
+Statement = TransactionControl | Query | Insert | Update | Delete | CreateTable | CreateIndex | Drop | Truncate | AlterTable

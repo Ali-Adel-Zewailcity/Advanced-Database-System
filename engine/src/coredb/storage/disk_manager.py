@@ -43,10 +43,11 @@ class IOStats:
 
 
 class DiskManager:
-    def __init__(self, path: str, page_size: int = 4096, fsync: bool = False):
+    def __init__(self, path: str, page_size: int = 4096, fsync: bool = False, wal=None):
         self.path = path
         self.page_size = page_size
         self.fsync = fsync
+        self.wal = wal
         self.stats = IOStats()
         self._lock = threading.RLock()
         self.num_phys = 1
@@ -113,7 +114,10 @@ class DiskManager:
     def allocate_page(self) -> int:
         with self._lock:
             self.stats.allocations += 1
-            return self.directory.allocate()
+            page_id = self.directory.allocate()
+            if self.wal is not None:
+                self.sync(force_fsync=True)
+            return page_id
 
     def free_page(self, page_id: int) -> None:
         with self._lock:
@@ -143,10 +147,10 @@ class DiskManager:
         return os.path.getsize(self.path)
 
     # ---- lifecycle -------------------------------------------------------
-    def sync(self) -> None:
+    def sync(self, force_fsync: bool = False) -> None:
         with self._lock:
             self._f.flush()
-            if self.fsync:
+            if self.fsync or force_fsync:
                 os.fsync(self._f.fileno())
 
     def close(self) -> None:

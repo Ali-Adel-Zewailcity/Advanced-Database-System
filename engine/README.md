@@ -25,8 +25,8 @@ Top-level package; re-exports the public API (`Database`, `Config`, `Column`, `S
 
 | Global variable | Type | Description |
 |---|---|---|
-| `__version__` | str | Package version, `"0.2.0"`. |
-| `__all__` | List[str] | `Database`, `Config`, `auto_buffer_frames`, `Column`, `DataType`, `Schema`, `BufferPool`, `DiskManager`, `available_policies`, `BPlusTree`, `LSMTree`, `IndexedTable`, `IndexManager`, `IndexSelectionPolicy`, `WorkloadProfile`, `ObjectStore`, the encryption-hook classes, `ForeignKey`, `Expression`, `Model`, `ORMQuery`, `Record`, `QueryOptions`, `QueryPlan`, `QueryResult`, `func`, `parse` and `__version__`. Every exception of `coredb.errors` is accessible from the package. |
+| `__version__` | str | Package version, `"0.3.0"`. |
+| `__all__` | List[str] | `Database`, `Config`, `auto_buffer_frames`, `Column`, `DataType`, `Schema`, `BufferPool`, `DiskManager`, `available_policies`, `BPlusTree`, `LSMTree`, `IndexedTable`, `IndexManager`, `IndexSelectionPolicy`, `WorkloadProfile`, `ObjectStore`, the encryption-hook classes, `ForeignKey`, `Expression`, `Model`, `ORMQuery`, `Record`, `QueryOptions`, `QueryPlan`, `QueryResult`, `func`, `parse`, `ORM`, `LockManager`, `Transaction`, `TransactionManager`, `TransactionState`, `WaitForGraph`, `ARIES`, `Checkpoint`, `RecoveryStats` and `__version__`. Every exception of `coredb.errors` is accessible from the package. |
 
 #### Module `coredb.config`
 
@@ -50,6 +50,7 @@ Settings for page size, buffer pool, replacement policy and storage model.
 | `policy_options` | Dict[str, Any] | `{}` | Extra constructor arguments of the policy, e.g. `{"k": 2}`. |
 | `default_layout` | str | `"nsm"` | Layout used by `create_table` when none is given: `"nsm"` or `"dsm"`. |
 | `fsync` | bool | `False` | Force data to stable storage on `sync`/`close`. |
+| `transactions` | bool | `False` | Opts into transaction-enabled behavior. Existing storage and on-disk formats remain unchanged when disabled. |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
@@ -84,6 +85,12 @@ Exception hierarchy; catch `DBError` for any engine error.
 | `QuerySyntaxError` | `QueryError` | Lexical or grammatical error; `line` and `column` are 1-based source positions. |
 | `ParameterError` | `QueryError` | Missing, unused or unsupported parameters. |
 | `ConstraintError` | `SchemaError` | Primary-key or foreign-key violation. |
+| `DuplicatePrimaryKeyError` | `ConstraintError`, `DuplicateKeyError` | A primary key already exists. |
+| `TransactionError` | `DBError` | A transaction or recovery operation failed. |
+| `TransactionStateError` | `TransactionError` | An invalid transaction state transition was requested. |
+| `DeadlockError` | `TransactionError` | A transaction was selected as a deadlock victim. |
+| `SerializationError` | `TransactionError` | A transaction conflicts with a serialization constraint. |
+| `LockTimeoutError` | `TransactionError` | A transaction lock request timed out. |
 
 ---
 
@@ -103,10 +110,18 @@ The public facade. Exports `Database`.
 | `disk` | DiskManager | Page-level file access. |
 | `pool` | BufferPool | The buffer pool all tables read and write through. |
 | `indexes` | IndexManager | Registry and lifecycle manager for the database indexes. |
+| `orm` | ORM | Models and transactions behind one object. |
+| `transaction_manager` | Optional[TransactionManager] | Transaction lifecycle manager; None unless `Config.transactions=True`. |
+| `lock_manager` | Optional[LockManager] | Shared lock manager, or None. |
+| `wal` | Optional[WAL] | Write-ahead log at `<db path>.wal`, or None. |
+| `last_recovery` | dict | `records_scanned`, `redone`, `undone` and `duration` (seconds) of the recovery done on open. |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `create_table` | `name: str`, `schema: Union[Schema, Sequence[Column]]`, `layout: Optional[str] = None`, `object_columns: Optional[Sequence[str]] = None`, `primary_key: Optional[Sequence[str]] = None`, `foreign_keys: Optional[Sequence[ForeignKey]] = None` | StorageLayout | Creates a table; declares object-reference columns, an optional primary key and foreign keys. |
+| `begin` | `isolation: str = "read committed"` | Transaction | Starts a transaction and makes it current for the thread. |
+| `commit`, `abort` | `txn: Transaction` | None | Ends a transaction. |
+| `transaction` | `isolation: str = "read committed"` | context manager | Commits on normal exit and aborts on an exception. |
 | `table` | `name: str` | StorageLayout | Opens an existing table. `CatalogError` if unknown. |
 | `drop_table` | `name: str` | None | Frees all of the table's pages and removes it from the catalog. |
 | `tables` | none | List[str] | Sorted table names. |
@@ -126,7 +141,7 @@ The public facade. Exports `Database`.
 | `objects` | property | ObjectStore | Lazily opens the database's object store. |
 | `object_columns` | `table: str` | `List[str]` | Returns declared object-reference columns. |
 | `recount_objects` | none | dict | Recomputes object reference counts from table contents and frees unreferenced objects. |
-| `execute` | `statement: str or Statement`, `params: Sequence or Mapping or None = None`, keyword-only `options: QueryOptions or None = None` | QueryResult | Parses and runs SQL or a prebuilt AST. Parameters bind literal values. |
+| `execute` | `statement: str or Statement`, `params: Sequence or Mapping or None = None`, keyword-only `options: QueryOptions or None = None`, `txn: Optional[Transaction] = None`, `force_full_scan: bool = False` | QueryResult | Parses and runs SQL or a prebuilt AST. Parameters bind literal values. |
 | `explain` | `statement: str or Query`, `params=None`, keyword-only `options=None`, `analyze: bool = False` | QueryPlan | Plans SELECT; with `analyze=True`, runs it and returns observed operator statistics. |
 | `model` | `table: str`, `alias: Optional[str] = None` | Model | Returns a bound ORM model for an existing table. |
 | `stats` | none | dict | Pool/disk counters, replacement policy, frames/pages, index statistics and object counters. |
@@ -201,6 +216,265 @@ Foreign keys support composite keys and self-references, with immediate RESTRICT
 keys (any NULL component exempts that row from the foreign-key check). The parent must declare the referenced
 primary key. Direct writes, SQL and ORM share the same enforcement.
 
+#### Module `coredb.api.versioned_table`
+
+**Class `VersionedTable`**: MVCC heap on a versioned NSM table. Every record carries `xmin`, `xmax` and a pointer to the
+version that replaced it. A record id names one version for ever; writers follow the pointers to the current one.
+Writes need a current transaction, which `TransactionalTable` supplies.
+
+`VersionedTable(table: NSMTable, name: str, transaction_manager: TransactionManager)`; class methods
+`create(pool, schema, name, transaction_manager)` and `open(pool, schema, header_page_id, name, transaction_manager)`.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `insert`, `update`, `delete`, `get`, `scan`, `count` | as `StorageLayout` | | Work on the versions visible to the current transaction. |
+| `fetch` | `rids`, `columns=None` | Iterator | The visible versions among record ids found in an index. |
+| `lock_table` | `write: bool` | None | IX for writers; S / X on the whole table for serializable transactions. |
+| `lock_current` | `rid` | Tuple[RID, Tuple] | Locks the row and returns its current version; `SerializationError` or `RecordNotFoundError` when there is none to change. |
+| `current_row` | `rid` | Tuple | The row at a record id the caller has locked. |
+| `is_live` | `rid` | bool | Whether the version belongs to the latest state, whatever the snapshot. |
+| `scan_live` | `columns` | Iterator | Rows of the latest state (constraint checks). |
+| `scan_versions` | none | Iterator | Every stored version (index builds). |
+| `estimated_count` | none | int | Stored versions, for cost estimates. |
+
+| Isolation | Snapshot timing | Prevented anomalies | Conflict behavior |
+|---|---|---|---|
+| `read committed` | New snapshot for each statement/read | Dirty reads | Row X locks and a recheck of the current version prevent lost updates; non-repeatable reads and phantoms remain possible. |
+| `repeatable read` | At `BEGIN` | Dirty reads, non-repeatable reads, phantoms | First updater wins for a changed row; write skew is possible. |
+| `serializable` | Latest committed data after taking table S lock | Dirty reads, non-repeatable reads, phantoms, write skew | Reads hold table S; writes acquire table X (upgrading S) and row X. |
+
+#### Module `coredb.api.transactional_table`
+
+**Class `TransactionalTable`**: what `Database.table` returns for a versioned table. Each operation takes an optional
+`txn`; without one it joins the thread's current transaction or runs in its own. A failing write aborts the transaction.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `insert`, `insert_many`, `truncate`, `get`, `fetch`, `scan`, `count` | as `StorageLayout`, plus `txn=None` | | |
+| `update` | `rid`, `row`, `txn=None`, `re_evaluate=None`, `predicate=None` | Optional[RID] | Changes the current version; `re_evaluate(latest)` computes the row from it; None if `predicate(latest)` fails. |
+| `delete` | `rid`, `txn=None`, `predicate=None` | bool | False if `predicate(latest)` fails. |
+| `lookup` | `column: str`, `key`, `txn=None` | List[Tuple[RID, Tuple]] | Visible matches through a single-column index. |
+| `range_lookup` | `column: str`, `low=None`, `high=None`, `include_low=True`, `include_high=True`, `txn=None` | List[Tuple[RID, Tuple]] | Visible matches in a key range. |
+
+#### Module `coredb.api.transaction_guard_table`
+
+**Class `TransactionGuardTable`**: outer layer, when transactions are enabled, of tables that are not versioned (DSM, object
+columns, or created earlier without transactions). Writes inside an explicit transaction raise `TransactionError`.
+
+`BEGIN`, `COMMIT` and `ROLLBACK` (optionally followed by `TRANSACTION` or `WORK`) are special only at the start of a
+statement. A failing statement aborts its transaction. DDL is refused while any transaction is active.
+
+---
+
+### Sub-package `coredb.recovery`
+
+Recovery primitives. Exports `ARIES`, `RecoveryStats`, `Checkpoint`, `WAL`, `WalRecord`, `WriteAheadLog` and the failpoint functions.
+
+#### Module `coredb.recovery.wal`
+
+| Global variable | Type | Description |
+|---|---|---|
+| `WAL_TYPE_CODES` | Dict[str, int] | Numeric codes for WAL record types. |
+| `WAL_TYPES` | Dict[int, str] | Reverse mapping of `WAL_TYPE_CODES`. |
+
+**Class `WalRecord`** (dataclass): one parsed or appendable WAL record.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `type` | str | WAL operation type. |
+| `lsn` | int | Monotonically increasing log sequence number. |
+| `prev_lsn` | int | Previous LSN in the transaction's chain. |
+| `txn_id` | int | Transaction identifier. |
+| `page_id` | int | Protected page identifier. |
+| `slot` | int | Protected slot identifier. |
+| `undo_next_lsn` | int | Next LSN to undo for a CLR chain. |
+| `before` | bytes | Before-image bytes. |
+| `after` | bytes | After-image bytes. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `get` | `key: str`, `default=None` | Any | Attribute value or `default`. |
+| `to_dict` | none | dict | Record fields as a dictionary. |
+
+**Class `WAL`**: append-only, checksummed binary log. `WAL(path: str)` creates or opens the file and truncates a torn or bad-checksum tail.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `path` | str | WAL file path. |
+| `flushed_lsn` | int | Highest LSN made durable by `flush`. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `append` | `record: WalRecord or Mapping` | int | Appends a record and returns its assigned LSN. |
+| `flush` | `upto_lsn: Optional[int] = None` | None | Flushes and fsyncs through `upto_lsn`; all records when omitted. |
+| `read` | `lsn: int` | WalRecord | Returns one record; raises `KeyError` when absent. |
+| `iterate` | `from_lsn: int = 1` | Iterator[WalRecord] | Records in LSN order, inclusive from `from_lsn`. |
+| `close` | none | None | Flushes all records and closes the file. |
+
+`WriteAheadLog` is an alias for `WAL`.
+
+---
+
+#### Module `coredb.recovery.aries`
+
+**Class `ARIES`**: Analysis, Redo, and Undo recovery over the database WAL.
+
+`ARIES(wal: WAL, disk: DiskManager, pool: BufferPool, checkpoint: Optional[Checkpoint] = None)`.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `recover` | none | RecoveryStats | Runs Analysis, Redo, and Undo and returns counts and duration. |
+
+**Class `RecoveryStats`** (dataclass): `records_scanned`, `redone`, `undone`, and `duration`.
+
+Analysis reconstructs active transactions and dirty-page recLSNs from the latest checkpoint
+or WAL start. Redo repeats history from the smallest recLSN and applies records only when
+the page-LSN is older. Undo handles all losers together, newest record first, writes restart-safe CLRs
+and appends ABORT/END.
+
+#### Module `coredb.recovery.undo`
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `compensation` | `record: WalRecord` | bytes | After-image of the CLR: an inserted version ended by its creator, or the before-image. |
+| `apply_image` | `pool`, `page_id: int`, `slot: int`, `image: bytes`, `lsn: int` | None | Writes the image and its page-LSN; shared by run-time abort and recovery. |
+
+#### Module `coredb.recovery.checkpoint`
+
+**Class `Checkpoint`**: writes checkpoint records. `Database.checkpoint` flushes the pool first, so the dirty-page table is normally empty; transactions may be active.
+
+`Checkpoint(database_path: str, wal: WAL)`.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `write` | `transaction_table: Mapping`, `dirty_page_table: Mapping` | int | Appends checkpoint records, flushes the WAL, and atomically replaces `<db path>.checkpoint`. |
+| `latest_lsn` | none | int | Latest checkpoint LSN from the master file. |
+
+#### Module `coredb.recovery.failpoints`
+
+Named no-op hooks used for crash injection.
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `register` | `name: str`, `hook: Callable[[], None]` | None | Registers a hook. |
+| `unregister` | `name: str` | None | Removes a hook. |
+| `clear` | none | None | Removes all hooks. |
+| `fire` | `name: str` | None | Executes the registered hook when present. |
+| `exit_hook` | `name: str` | Callable[[], None] | Returns a hook that terminates the process with `os._exit(99)`. |
+
+Recovery limitations:
+
+- Old-version cleanup and log truncation are not implemented.
+- Pages of an interrupted allocation, and of indexes replaced after a crash, are not reclaimed.
+- Indexes are rebuilt from all stored heap versions after a crash.
+
+### Sub-package `coredb.transaction`
+
+Transaction lifecycle and lock management.
+
+#### Module `coredb.transaction.transaction`
+
+**Class `TransactionState`** (`str`, `Enum`): `ACTIVE`, `COMMITTED`, or `ABORTED`.
+
+**Class `Transaction`** (dataclass): transaction metadata.
+
+`Transaction(id: int, isolation: str, start_ts: int, state=ACTIVE, commit_ts=0, snapshot_ts=0, last_lsn=0, write_set=[], held_locks={}, manager=None)`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `id` | int | Unique transaction identifier. |
+| `state` | TransactionState | Current lifecycle state. |
+| `start_ts` | int | Start timestamp. |
+| `commit_ts` | int | Commit timestamp; zero until commit. |
+| `snapshot_ts` | int | Snapshot timestamp for repeatable read; zero for other levels. |
+| `isolation` | str | `read committed`, `repeatable read`, or `serializable`. |
+| `last_lsn` | int | Latest WAL LSN written by the transaction. |
+| `write_set` | List[int] | WAL LSNs of logged writes. |
+| `held_locks` | Dict[Tuple, str] | Resource-to-mode locks held by the transaction. |
+| `manager` | Optional[TransactionManager] | Owning transaction manager used for status checks. |
+
+#### Module `coredb.transaction.transaction_manager`
+
+**Class `TransactionManager`**: creates transactions and integrates lifecycle records with a WAL.
+
+`TransactionManager(wal: WAL, lock_manager: Optional[LockManager] = None, pool=None)`. Abort undoes page changes through `pool`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `wal` | WAL | WAL used for lifecycle and write records. |
+| `lock_manager` | LockManager | Lock manager used for transaction resources. |
+| `latch` | RLock | Held around physical page and index operations of concurrent threads. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `begin` | `isolation: str = "read committed"`, `session: bool = False` | Transaction | Creates an active transaction and appends `BEGIN`; session mode rejects an active thread-local transaction. |
+| `record_write` | `txn: Transaction`, `record: Mapping`, `undo: bool = True` | int | Appends a write record and adds its LSN to the transaction write set unless `undo=False`. |
+| `commit` | `txn: Transaction` | None | Appends and flushes `COMMIT`, marks the transaction committed, releases locks, and appends `END`. |
+| `abort` | `txn: Transaction` | None | Writes CLRs for the write set, appends `ABORT` and `END`, flushes, and releases locks. |
+| `abort_if_active` | `txn: Transaction` | None | Aborts unless the transaction has already ended (for example as a deadlock victim). |
+| `bind` | `txn: Transaction` | context manager | Makes `txn` current for the thread. |
+| `statement` | none | context manager | All reads inside it use one snapshot. |
+| `snapshot` | none | int | Snapshot timestamp for a read by the calling thread. |
+| `get` | `txn_id: int` | Transaction | Returns a transaction by id. |
+| `status` | `txn_id: int` | Tuple[str, int] | Transaction state and commit timestamp; unknown older ids are treated as committed. |
+| `current_timestamp` | none | int | Allocates a new timestamp. |
+| `current` | property | Optional[Transaction] | Current transaction for the calling thread. |
+| `active_transactions` | property | Dict[int, Transaction] | Active transactions keyed by id. |
+
+#### Module `coredb.transaction.mvcc`
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `visible` | `xmin: int`, `xmax: int`, `snapshot: int`, `txn: Transaction or TransactionManager` | bool | Returns whether a version is visible, including own-write and own-delete rules. |
+
+#### Module `coredb.transaction.lock_manager`
+
+**Class `LockManager`**: FIFO S/X/IX lock manager with timeout and deadlock detection.
+
+`LockManager(timeout: Optional[float] = None, deadlock_callback: Optional[Callable[[int], None]] = None)`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `wait_for_graph` | WaitForGraph | Current wait-for graph. |
+| `last_cycle` | list[int] | Last detected cycle. |
+| `last_victim` | Optional[int] | Highest transaction id in the last cycle. |
+| `deadlocked` | Set[int] | Transactions selected as deadlock victims. |
+| `granted_locks` | Dict[Tuple, Dict[int, str]] | Granted lock modes keyed by resource and transaction id. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `acquire` | `txn: Transaction or int`, `resource: Tuple`, `mode: str`, `timeout: Optional[float] = None` | bool | Acquires S, X, or IX; waits in FIFO order when incompatible. Lock upgrades go before waiting requests. |
+| `release` | `txn: Transaction or int`, `resource: Tuple` | None | Releases one resource lock. |
+| `release_all` | `txn: Transaction or int` | None | Releases all granted and waiting requests for a transaction. |
+| `held_locks` | `txn: Transaction or int` | Dict[Tuple, str] | Locks held by the transaction. |
+| `waiting_transactions` | `resource: Tuple` | list[int] | FIFO waiting transaction ids for a resource. |
+| `set_deadlock_callback` | `callback: Optional[Callable[[int], None]]` | None | Sets the callback invoked for a selected victim. |
+
+S/S and IX/IX are compatible. X conflicts with every other mode, and S conflicts with IX.
+
+#### Module `coredb.transaction.wait_for_graph`
+
+**Class `WaitForGraph`**: directed transaction dependency graph.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `edges` | Dict[int, Set[int]] | Current outgoing dependencies. |
+| `last_cycle` | list[int] | Last detected cycle, including the repeated start node. |
+| `last_victim` | Optional[int] | Highest transaction id in the last cycle. |
+| `has_cycle` | bool | Whether the graph currently contains a cycle. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `set_waits` | `waiter: int`, `holders` | - | Replaces the outgoing edges of a waiter. |
+| `add_edge` | `waiter: int`, `holder: int` | Optional[list[int]] | Adds an edge and returns a detected cycle. |
+| `remove_edge` | `waiter: int`, `holder: int` | None | Removes one dependency. |
+| `remove_waiter` | `waiter: int` | None | Removes all outgoing dependencies for a waiter. |
+| `remove_txn` | `txn_id: int` | None | Removes all incoming and outgoing dependencies. |
+| `detect_cycle` | none | Optional[list[int]] | Detects a cycle with DFS. |
+| `record_cycle` | `cycle: list[int]` | None | Records a cycle and its highest-id victim. |
+| `select_victim` | `cycle: list[int]` | int | Returns the highest transaction id in a cycle. |
+| `clear` | none | None | Clears graph and evidence. |
+
 ---
 
 ### Sub-package `coredb.storage`
@@ -213,7 +487,7 @@ Files, pages and table layouts. Exports `DiskManager`, `IOStats`, `INVALID_PAGE_
 |---|---|---|
 | `INVALID_PAGE_ID` | int | `0xFFFFFFFF`: the "no page" marker (page ids are unsigned 32-bit). |
 
-**Class `PageType`** (`IntEnum`): page-kind codes `FREE=0`, `NSM_DATA=1`, `CATALOG=2`, `COLUMN_DATA_FIXED=3`, `COLUMN_DATA_VAR=4`, `BTREE_META=5`, `BTREE_INTERNAL=6`, `BTREE_LEAF=7`, `OBJECT_HEAD=8` and `OBJECT_DATA=9`.
+**Class `PageType`** (`IntEnum`): page-kind codes `FREE=0`, `NSM_DATA=1`, `CATALOG=2`, `COLUMN_DATA_FIXED=3`, `COLUMN_DATA_VAR=4`, `BTREE_META=5`, `BTREE_INTERNAL=6`, `BTREE_LEAF=7`, `OBJECT_HEAD=8`, `OBJECT_DATA=9` and `NSM_VERSIONED=10`.
 
 #### Module `coredb.storage.disk_manager`
 
@@ -239,13 +513,14 @@ Page-granular file I/O. Internal constants: `_HEADER` (file-header struct).
 
 **Class `DiskManager`**: maps logical page ids to file locations through its `PageDirectory`.
 
-`DiskManager(path: str, page_size: int = 4096, fsync: bool = False)` opens or creates the file and validates its header (`CorruptDatabaseError` for a foreign file, `ConfigError` for a page-size mismatch).
+`DiskManager(path: str, page_size: int = 4096, fsync: bool = False, wal=None)` opens or creates the file and validates its header (`CorruptDatabaseError` for a foreign file, `ConfigError` for a page-size mismatch).
 
 | Attribute | Type | Description |
 |---|---|---|
 | `path` | str | Database file path. |
 | `page_size` | int | Bytes per page. |
 | `fsync` | bool | Whether `sync` calls `os.fsync`. |
+| `wal` | Optional[WAL] | Optional WAL used by a buffer pool attached to this manager. |
 | `stats` | IOStats | I/O counters. |
 | `directory` | PageDirectory | Logical-id to location map. |
 | `root_page_id` | int | Page the `Database` uses as catalog root; `INVALID_PAGE_ID` until set. |
@@ -261,7 +536,7 @@ Page-granular file I/O. Internal constants: `_HEADER` (file-header struct).
 | `write_page` | `page_id: int`, `data: bytes-like` | None | Writes one page of data. |
 | `page_count` | property | int | Number of allocated pages. |
 | `file_size` | none | int | File size in bytes. |
-| `sync` | none | None | Flushes to the OS (and `os.fsync` if `fsync`). |
+| `sync` | `force_fsync: bool = False` | None | Flushes to the OS and fsyncs when `fsync` or `force_fsync` is true. |
 | `close` | none | None | Syncs and closes the file. |
 
 Internal methods `_read_phys`, `_write_phys`, `_new_phys` and `_write_header` are called by `PageDirectory`.
@@ -342,6 +617,7 @@ Table storage models. Exports `StorageLayout`, `NSMTable`, `DSMTable`, `LAYOUTS`
 |---|---|---|
 | `data` | bytearray | The page buffer. |
 | `size` | int | Page size in bytes. |
+| `HEADER_SIZE` | int | Class-level header size (`16` for existing NSM pages). |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
@@ -356,6 +632,15 @@ Table storage models. Exports `StorageLayout`, `NSMTable`, `DSMTable`, `LAYOUTS`
 | `update` | `slot: int`, `rec: bytes` | bool | In-page update; `False` if the new record does not fit. |
 | `compact` | none | None | Removes dead bytes; slot numbers are preserved. |
 | `records` | none | Iterator[Tuple[int, bytes]] | Live `(slot, record)` pairs. |
+
+**Class `LoggedSlottedPage(SlottedPage)`**: a 24-byte-header slotted page used only by versioned NSM tables.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `HEADER_SIZE` | int | `24`: header bytes including the durable page-LSN field. |
+| `page_lsn` | int | LSN of the newest logged change reflected by this page. |
+
+`init(data)` formats a page with `PageType.NSM_VERSIONED`; the inherited slot operations preserve `page_lsn`.
 
 ##### Module `coredb.storage.layouts.nsm`
 
@@ -372,6 +657,12 @@ Internal constants: `_HDR`, `_MAGIC = b"NSMH"` (table header page).
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `rebuild_free_space_map` | none | None | Walks the heap once to find pages with free space; call after reopening to reuse space freed earlier. |
+| `create_versioned` | `pool: BufferPool`, `schema: Schema` (classmethod) | NSMTable | Creates a 24-byte-header versioned heap. |
+| `open_versioned` | `pool: BufferPool`, `schema: Schema`, `header_page_id: int` (classmethod) | NSMTable | Opens a versioned heap. |
+| `raw_insert` | `rec: bytes`, `lsn: int = 0`, `record_callback=None`, `page_callback=None` | RID | Inserts an encoded version record and optionally logs its page changes. |
+| `raw_get` | `rid: RID` | bytes | Returns the physical encoded record. |
+| `raw_set_xmax` | `rid: RID`, `xmax: int`, `lsn: int` | bytes | Rewrites only the 16-byte version prefix and returns the old bytes. |
+| `scan_raw` | none | Iterator[Tuple[RID, bytes]] | Physical records without MVCC filtering. |
 
 ##### Module `coredb.storage.layouts.column_store`
 
@@ -458,6 +749,7 @@ Page caching. Exports `BufferPool`, `Frame`, `PoolStats`, `ReplacementPolicy`, `
 | `page_id` | int | Page held, `INVALID_PAGE_ID` when empty. |
 | `pin_count` | int | Active users; a pinned frame is never evicted. |
 | `dirty` | bool | Modified since it was read or last written. |
+| `rec_lsn` | int | First WAL LSN that dirtied the frame; reset after a write. |
 
 **Class `PoolStats`** (dataclass): buffer-pool counters.
 
@@ -476,7 +768,7 @@ Page caching. Exports `BufferPool`, `Frame`, `PoolStats`, `ReplacementPolicy`, `
 | `reset` | none | None | Zeroes the counters. |
 | `snapshot` | none | Dict[str, float] | Counters plus `requests` and `hit_ratio`. |
 
-**Class `BufferPool`**: fixed number of frames, pin counting, dirty tracking, write-on-evict. `BufferPool(disk: DiskManager, num_frames: int, policy: str = "lru", **policy_options)`.
+**Class `BufferPool`**: fixed number of frames, pin counting, dirty tracking, write-on-evict. `BufferPool(disk: DiskManager, num_frames: int, policy: str = "lru", wal=None, **policy_options)`.
 
 | Attribute | Type | Description |
 |---|---|---|
@@ -486,20 +778,21 @@ Page caching. Exports `BufferPool`, `Frame`, `PoolStats`, `ReplacementPolicy`, `
 | `stats` | PoolStats | Counters. |
 | `policy` | ReplacementPolicy | Active policy instance. |
 | `policy_name` | str | Name it was created with. |
+| `wal` | Optional[WAL] | WAL used for write-ahead flushes on versioned NSM pages. |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `fetch_page` | `page_id: int` | Frame | Pins and returns the page's frame, reading it on a miss and evicting a victim if needed (written back if dirty). `PageNotFoundError`; `BufferPoolFullError` if every frame is pinned. |
 | `new_page` | none | Frame | Allocates a zeroed page; returned pinned and dirty. |
-| `unpin_page` | `page_id: int`, `is_dirty: bool = False` | None | Releases one pin; `is_dirty=True` marks the page modified. |
+| `unpin_page` | `page_id: int`, `is_dirty: bool = False`, `lsn: int = 0` | None | Releases one pin; `is_dirty=True` marks the page modified and `lsn` records the first logged change. |
 | `flush_page` | `page_id: int` | bool | Writes the page if dirty; `False` if not resident. |
 | `flush_all` | none | None | Writes every dirty page. |
 | `checkpoint` | none | None | `flush_all` plus a file sync. |
 | `delete_page` | `page_id: int` | bool | Drops the page without write-back and frees it; `False` if pinned. |
 | `close` | none | None | Same as `checkpoint` (does not close the file). |
 | `set_policy` | `name: str`, `**options` | None | Swaps the policy at runtime; resident pages are re-registered. |
-| `pin` | `page_id: int`, `write: bool = False` (context manager) | Frame | Fetches the page, unpins on exit (marked dirty if `write`). |
-| `new` | none (context manager) | Frame | Creates a page, unpins it dirty on exit. |
+| `pin` | `page_id: int`, `write: bool = False`, `lsn: int = 0` (context manager) | Frame | Fetches the page, unpins on exit (marked dirty if `write`). |
+| `new` | `lsn: int = 0` (context manager) | Frame | Creates a page, unpins it dirty on exit. |
 | `is_resident` | `page_id: int` | bool | Whether the page is in memory. |
 | `resident_pages` | none | List[int] | Ids of the pages in memory. |
 | `pinned_count` | none | int | Frames currently pinned. |
@@ -570,7 +863,7 @@ Column types, schemas, row encoding and the persistent table catalog. Exports `C
 |---|---|---|---|
 | `parse` | `name: str or DataType` (classmethod) | DataType | Case-insensitive lookup; aliases `INT`, `BIGINT`, `BOOL`, `DOUBLE`, `REAL`, `NUMERIC`, `TIMESTAMPTZ`, `BLOB`, `STRING`. `SchemaError` if unknown. |
 
-**Class `Column`** (frozen dataclass): `Column(name, type, nullable=True, max_length=None, precision=None, scale=None)`.
+**Class `Column`** (frozen dataclass): `Column(name, type, nullable=True, max_length=None, precision=None, scale=None, object_column=False)`.
 
 | Attribute | Type | Description |
 |---|---|---|
@@ -579,6 +872,7 @@ Column types, schemas, row encoding and the persistent table catalog. Exports `C
 | `nullable` | bool | Whether NULL is allowed (default `True`). |
 | `max_length` | Optional[int] | `VARCHAR` limit (default 255). |
 | `precision`, `scale` | Optional[int] | `DECIMAL(p, s)` (defaults 18 and 2). |
+| `object_column` | bool | Marks an external object URI column; tables containing one are not versioned. |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
@@ -1441,6 +1735,10 @@ from coredb import (
     Record,
     func,
     parse,
+    ORM,
+    Transaction,
+    TransactionManager,
+    LockManager,
 )
 ```
 

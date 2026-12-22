@@ -51,6 +51,7 @@ class Config:
     policy_options: Dict[str, Any] = field(default_factory=dict)
     default_layout: str = "nsm"              # nsm | dsm
     fsync: bool = False                      # fsync on checkpoint / close
+    transactions: bool = False               # opt-in transaction-enabled behavior
 
     def validate(self) -> "Config":
         ps = self.page_size
@@ -60,4 +61,6 @@ class Config:
             raise ConfigError("buffer_frames must be >= 2")
         if self.default_layout.lower() not in ("nsm", "dsm"):
             raise ConfigError("default_layout must be 'nsm' or 'dsm'")
+        if not isinstance(self.transactions, bool):
+            raise ConfigError("transactions must be a boolean")
         return self

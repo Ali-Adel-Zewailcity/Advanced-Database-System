@@ -8,8 +8,8 @@ third-party dependencies.
 
 | # | Component | Purpose | Status |
 |---|---|---|---|
-| 1 | `engine/` (**coredb**) | Paged storage, buffering, NSM/DSM, objects, encryption, indexes, SQL query processing and ORM | Milestones 1–3 implemented (v0.2.0) |
-| 2 | `applications/retail_on_coredb/` | Real-life Retail Orders application built on our own database | Planned |
+| 1 | `engine/` (**coredb**) | Paged storage, buffering, NSM/DSM, objects, encryption, indexes, SQL query processing, ORM, MVCC transactions and ARIES recovery | Milestones 1–4 implemented (v0.3.0) |
+| 2 | `applications/retail_on_coredb/` | Real-life Retail Orders application built on our own database | Order flow implemented |
 | 3 | `applications/retail_on_sqlalchemy/` | The same application built with conventional Python libraries (SQLAlchemy on the SQLite engine) | Planned |
 | 4 | `quality/` | Tests, benchmarks, analysis and reports covering all of the above | In progress |
 
@@ -34,7 +34,10 @@ Advanced-Database-System/
 │       ├── api/
 │       │   ├── database.py                  Database facade, SQL/ORM entry points and schema mutations
 │       │   ├── object_table.py              object-reference maintenance
-│       │   └── constraint_table.py          primary and foreign key enforcement
+│       │   ├── constraint_table.py          primary and foreign key enforcement
+│       │   ├── versioned_table.py           MVCC rows on logged NSM pages
+│       │   ├── transactional_table.py       transaction scope of every versioned table operation
+│       │   └── transaction_guard_table.py   keeps explicit transactions away from unversioned tables
 │       ├── storage/
 │       │   ├── disk_manager.py              page-level file I/O
 │       │   ├── page_directory.py            persistent page id -> location map
@@ -56,16 +59,18 @@ Advanced-Database-System/
 │       ├── objects/                         object storage with reference counting
 │       ├── security/                        encryption hooks for object contents
 │       ├── index/                           B+ Tree, LSM Tree, indexed table and workload-based selection
-│       └── query/
-│           ├── ast.py, lexer.py, parser.py  statement trees, tokens and parameter binding
-│           ├── expressions.py               binding, scalar and aggregate evaluation, expression caching
-│           ├── optimizer.py                 cost estimates, index access and join selection
-│           ├── operators.py, executor.py    vectorized and materialized physical operators
-│           ├── plan.py                      options, execution plans, metrics and results
-│           ├── statements.py                DML and DDL through Database and table adapters
-│           └── orm.py                       models, composable expressions and named records
-├── applications/                           components 2 and 3 (planned)
-│   ├── retail_common/                       shared schema spec, seeded data generator, workloads
+│       ├── query/
+│       │   ├── ast.py, lexer.py, parser.py  statement trees, tokens and parameter binding
+│       │   ├── expressions.py               binding, scalar and aggregate evaluation, expression caching
+│       │   ├── optimizer.py                 cost estimates, index access and join selection
+│       │   ├── operators.py, executor.py    vectorized and materialized physical operators
+│       │   ├── plan.py                      options, execution plans, metrics and results
+│       │   ├── statements.py                DML and DDL through Database and table adapters
+│       │   └── orm.py                       models, composable expressions and named records
+│       ├── transaction/                     transactions, MVCC visibility, locks, wait-for graph
+│       └── recovery/                        write-ahead log, ARIES recovery, checkpoints, failpoints
+├── applications/                           components 2 and 3
+│   ├── retail_common/schema.py             shared retail schema and keys
 │   ├── retail_on_coredb/                    Retail Orders app built on our database
 │   └── retail_on_sqlalchemy/                the same app built on SQLAlchemy + SQLite
 └── quality/                                 component 4
@@ -83,7 +88,9 @@ Advanced-Database-System/
     │   │   ├── test_index_manager.py, test_object_store.py, test_object_refs.py
     │   │   ├── test_security.py, test_index_benchmark.py
     │   │   ├── test_query_parser.py, test_query_execution.py, test_query_optimizer.py
-    │   │   └── test_constraints.py, test_orm.py, test_tpch.py
+    │   │   ├── test_constraints.py, test_orm.py, test_tpch.py
+    │   │   ├── transaction, MVCC, lock, deadlock, WAL and crash-recovery tests (Milestone 4)
+    │   │   └── test_milestones_together.py   M1-M4 combined
     │   └── applications/                    both retail apps return identical results (planned)
     ├── benchmarks/
     │   ├── harness.py                       timing, project-local temp workspace, result/figure output
@@ -186,6 +193,24 @@ planned separately. See the [engine reference](engine/README.md) for the support
 8. `query/lexer.py`, `parser.py`, `ast.py`, then `expressions.py`, `optimizer.py`, `operators.py` and `executor.py`.
    Read `statements.py` and `orm.py` for the two user-facing query paths.
 
+#### Transactions
+
+Transactions are opt-in: `Config(transactions=True)` makes NSM tables versioned and logged. SQL, the ORM and table
+handles all work in the current transaction of the calling thread, and keys and indexes follow it:
+
+```python
+with Database("shop.db", Config(transactions=True)) as db:
+    db.execute("CREATE TABLE stock (id INTEGER PRIMARY KEY, qty INTEGER)")
+    db.execute("INSERT INTO stock VALUES (?, ?)", (1, 10))       # its own transaction
+    with db.transaction("repeatable read"):                      # commits, or aborts on an exception
+        db.execute("UPDATE stock SET qty = qty - 3 WHERE id = 1")
+    db.execute("BEGIN")
+    db.execute("DELETE FROM stock")
+    db.execute("ROLLBACK")
+```
+
+Isolation levels, recovery, measurements and limitations: [`quality/reports/transactions.md`](quality/reports/transactions.md).
+
 ### Quality
 Nothing needs installing except the two tools used by `quality/`:
 
@@ -198,6 +223,7 @@ python benchmarks/replacement_policies/run.py           # LRU / CLOCK / LRU-K / 
 python benchmarks/storage_layouts/run.py                # row (NSM) vs column (DSM) comparison
 python benchmarks/index_structures/run.py --stress      # B+ Tree / LSM Indexes
 python benchmarks/query_processing/run.py               # SQL, TPC-H Q1/Q3/Q6, plans and optimization
+python benchmarks/recovery/run.py                       # crash recovery time with and without a checkpoint
 ```
 
 * Tests mirror the engine: one file per module in `quality/tests/engine/`, including randomized tests that compare the engine with a plain Python model.
@@ -222,6 +248,9 @@ It demonstrates transactional purchases (create an order and update inventory to
 category and date range), product lookup and range queries, product-image object storage, vector search over embeddings, and
 partitioning by customer or region. To understand it, start from the schema in `retail_common/`, read one app, then compare it with
 the other; each app's own README will give its run command when the app is added.
+
+The CoreDB retail order flow is implemented in `applications/retail_on_coredb/`.
+It creates an order and order lines and decrements inventory in one transaction.
 
 ## How to contribute
 

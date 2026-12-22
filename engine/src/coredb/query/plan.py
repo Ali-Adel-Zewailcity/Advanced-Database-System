@@ -93,7 +93,7 @@ class QueryResult:
     columns: tuple[str, ...] = ()
     rows: list[tuple] = field(default_factory=list)
     rowcount: int = 0
-    plan: QueryPlan | None = None
+    plan: QueryPlan | str | None = None          # the name of the action for BEGIN / COMMIT / ROLLBACK
 
     def __iter__(self):
         return iter(self.rows)

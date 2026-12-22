@@ -231,6 +231,12 @@ class IndexedTable(StorageLayout):
     def get_projected(self, rid: Any, columns: Sequence[str]) -> Tuple:
         return self.inner.get_projected(rid, columns)
 
+    def fetch(self, rids, columns: Optional[Sequence[str]] = None) -> Iterator[Tuple[Any, Tuple]]:
+        return self.inner.fetch(rids, columns)
+
+    def estimated_count(self) -> int:
+        return self.inner.estimated_count()
+
     def scan(self, columns: Optional[Sequence[str]] = None) -> Iterator[Tuple[Any, Tuple]]:
         return self.inner.scan(columns)
 
@@ -246,3 +252,77 @@ class IndexedTable(StorageLayout):
     def drop(self) -> None:
         self.manager.drop_table(self.name)
         self.inner.drop()
+
+
+class VersionedIndexedTable(IndexedTable):
+    """Index maintenance for a versioned table.
+
+    Every version keeps its own entries: older snapshots still need them, and `fetch` filters what a
+    reader may not see.  The structures therefore hold several entries per key even for a unique index,
+    and uniqueness is checked here instead, against the latest rows and under a lock on the key.
+    An aborted transaction leaves entries of versions nobody can see, which is harmless.
+    """
+
+    versioned = True
+
+    def index_scan(self, index_name: str, equals: Sequence[Any] = (),
+                   conditions: Sequence[Tuple[str, Any]] = (), reverse: bool = False) -> List[Any]:
+        rids = super().index_scan(index_name, equals, conditions, reverse)
+        return [rid for rid, _ in self.inner.fetch(rids, [])]
+
+    def _key_lock(self, m: ManagedIndex, key: bytes) -> None:
+        manager = self.inner.transaction_manager
+        manager.lock_manager.acquire(manager.current, m.key_resource(key), "X")
+
+    def live_rids(self, m: ManagedIndex, key: bytes) -> List[Any]:
+        with m.latch:
+            rids = [m.rids.from_bytes(r) for r in m.index.search(key)]
+        return [rid for rid in rids if self.inner.is_live(rid)]
+
+    def _claim(self, idxs, keys, old_keys=None, rid=None) -> None:
+        """Lock the unique keys a write adds or removes and reject duplicates."""
+        for i, m in enumerate(idxs):
+            if not m.unique:
+                continue
+            old = old_keys[i] if old_keys else None
+            if keys[i] == old:
+                continue
+            for key in sorted(k for k in (old, keys[i]) if k is not None):
+                self._key_lock(m, key)
+            if keys[i] is not None and any(r != rid for r in self.live_rids(m, keys[i])):
+                raise DuplicateKeyError(f"duplicate key in unique index {m.name!r}")
+
+    @staticmethod
+    def _add_entries(idxs, keys, rid) -> None:
+        for m, k in zip(idxs, keys):
+            if k is not None:
+                with m.latch:
+                    m.index.insert(k, m.rid_bytes(rid))
+
+    def insert(self, row: Sequence) -> Any:
+        self.schema.check_row(row)
+        idxs = self.indexes()
+        keys = [m.key_for_row(row) for m in idxs]
+        self._claim(idxs, keys)
+        rid = self.inner.insert(row)
+        self._add_entries(idxs, keys, rid)
+        return rid
+
+    def insert_many(self, rows) -> List[Any]:
+        return [self.insert(row) for row in rows]
+
+    def update(self, rid: Any, row: Sequence) -> Any:
+        self.schema.check_row(row)
+        idxs = self.indexes()
+        keys = [m.key_for_row(row) for m in idxs]
+        old = self.inner.current_row(rid)
+        self._claim(idxs, keys, [m.key_for_row(old) for m in idxs], rid)
+        new_rid = self.inner.update(rid, row)
+        self._add_entries(idxs, keys, new_rid)
+        return new_rid
+
+    def delete(self, rid: Any) -> None:
+        idxs = [m for m in self.indexes() if m.unique]
+        old = self.inner.current_row(rid)
+        self._claim(idxs, [None] * len(idxs), [m.key_for_row(old) for m in idxs], rid)
+        self.inner.delete(rid)

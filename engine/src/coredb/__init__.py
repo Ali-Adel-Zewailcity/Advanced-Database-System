@@ -9,12 +9,15 @@ from .index import (BPlusTree, IndexManager, IndexSelectionPolicy, IndexedTable,
 from .storage import DiskManager
 from .security import AuthenticatedStreamHook, CallbackEncryptionHook, EncryptionHook, NoEncryption
 from .objects import ObjectStore
-from .query import Expression, Model, ORMQuery, QueryOptions, QueryPlan, QueryResult, Record, func, parse
+from .query import ORM, Expression, Model, ORMQuery, QueryOptions, QueryPlan, QueryResult, Record, func, parse
+from .recovery import ARIES, Checkpoint, RecoveryStats
+from .transaction import LockManager, Transaction, TransactionManager, TransactionState, WaitForGraph
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = ["Database", "Config", "auto_buffer_frames", "Column", "DataType", "Schema",
            "BufferPool", "DiskManager", "available_policies", "BPlusTree", "LSMTree",
            "IndexedTable", "IndexManager", "IndexSelectionPolicy", "WorkloadProfile", "ObjectStore", "AuthenticatedStreamHook",
            "CallbackEncryptionHook", "EncryptionHook", "NoEncryption", "ForeignKey",
            "Expression", "Model", "ORMQuery", "Record", "QueryOptions", "QueryPlan", "QueryResult",
-           "func", "parse", "__version__"]
+           "func", "parse", "ORM", "LockManager", "Transaction", "TransactionManager", "TransactionState",
+           "WaitForGraph", "ARIES", "Checkpoint", "RecoveryStats", "__version__"]

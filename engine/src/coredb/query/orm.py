@@ -206,3 +206,31 @@ class ORMQuery:
 
     def explain(self, options=None, analyze=False):
         return self.model.db.explain(self.statement, options=options, analyze=analyze)
+
+
+class ORM:
+    """`Database.orm`: models and transactions behind one object.
+
+    Everything done through models or SQL inside `with db.orm.transaction():` belongs to that transaction.
+    """
+
+    def __init__(self, database):
+        self.database = database
+
+    def model(self, table: str, alias: str | None = None) -> Model:
+        return Model(self.database, table, alias)
+
+    def execute(self, statement, params=None, **options):
+        return self.database.execute(statement, params, **options)
+
+    def begin(self, isolation: str = "read committed"):
+        return self.database.begin(isolation)
+
+    def commit(self, txn) -> None:
+        self.database.commit(txn)
+
+    def abort(self, txn) -> None:
+        self.database.abort(txn)
+
+    def transaction(self, isolation: str = "read committed"):
+        return self.database.transaction(isolation)

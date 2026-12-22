@@ -197,6 +197,9 @@ class ObjectTable(StorageLayout):
     def get_projected(self, rid: Any, columns: Sequence[str]) -> Tuple:
         return self.wrapped.get_projected(rid, columns)
 
+    def estimated_count(self) -> int:
+        return self.wrapped.estimated_count()
+
     def scan(self, columns: Optional[Sequence[str]] = None) -> Iterator[Tuple[Any, Tuple]]:
         return self.wrapped.scan(columns)
 

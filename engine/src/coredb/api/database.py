@@ -2,8 +2,10 @@
 model, create indexes, and control the buffer pool / replacement policy."""
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import hashlib
+import os
 from typing import Dict, List, Optional, Sequence, Union
 
 from ..buffer.buffer_pool import BufferPool
@@ -13,17 +15,23 @@ from ..catalog.constraints import ForeignKey
 from ..catalog.store import CatalogStore
 from ..catalog.types import Column
 from ..config import Config
-from ..errors import CatalogError, ConstraintError, MutationRecoveryError, SchemaError
-from ..index.indexed_table import IndexedTable
+from ..errors import (CatalogError, ConstraintError, MutationRecoveryError, SchemaError, TransactionError)
+from ..index.indexed_table import IndexedTable, VersionedIndexedTable
 from ..index.manager import IndexDef, IndexManager, IndexSelectionPolicy, WorkloadProfile
 from ..index.keys import KeyCodec
 from ..objects.store import ObjectStore
+from ..recovery import ARIES, WAL, Checkpoint, RecoveryStats
+from ..recovery.failpoints import fire
 from ..security.hooks import EncryptionHook
 from ..storage.disk_manager import DiskManager
 from ..storage.layouts import StorageLayout, get_layout
 from ..storage.page import INVALID_PAGE_ID
+from ..transaction import Transaction, TransactionManager
 from .object_table import ObjectTable
 from .constraint_table import ConstraintTable
+from .transaction_guard_table import TransactionGuardTable
+from .transactional_table import TransactionalTable
+from .versioned_table import VersionedTable
 
 
 class Database:
@@ -36,13 +44,27 @@ class Database:
         `IndexSelectionPolicy.from_calibration_file("analysis/results/index_structures.json")`."""
         self.config = (config or Config()).validate()
         c = self.config
-        self.disk = DiskManager(path, c.page_size, fsync=c.fsync)
-        self.pool = BufferPool(self.disk, c.buffer_frames, c.replacement_policy, **c.policy_options)
+        path = os.fspath(path)
+        # With Config(transactions=True) NSM tables are versioned and logged; everything else (catalog,
+        # indexes, DSM and object pages) is written in place and made durable at checkpoints and by DDL.
+        self.wal = WAL(path + ".wal") if c.transactions else None
+        self.disk = DiskManager(path, c.page_size, fsync=c.fsync, wal=self.wal)
+        self.pool = BufferPool(self.disk, c.buffer_frames, c.replacement_policy, wal=self.wal, **c.policy_options)
+        recovery = RecoveryStats()
+        self.transaction_manager: Optional[TransactionManager] = None
+        if c.transactions:
+            recovery = ARIES(self.wal, self.disk, self.pool, Checkpoint(path, self.wal)).recover()
+            self.transaction_manager = TransactionManager(self.wal, pool=self.pool)
+        self.last_recovery = vars(recovery)
+        self.lock_manager = self.transaction_manager and self.transaction_manager.lock_manager
         if self.disk.root_page_id == INVALID_PAGE_ID:
             self.disk.set_root_page(CatalogStore.init_root(self.pool))
         self._catalog = CatalogStore(self.pool, self.disk.root_page_id)
         self._meta: dict = self._catalog.load()
         self._meta.setdefault("indexes", {})
+        if not c.transactions and any(t.get("versioned") for t in self._meta["tables"].values()):
+            self.disk.close()
+            raise TransactionError("the database holds versioned tables: open it with Config(transactions=True)")
         self._open: Dict[str, StorageLayout] = {}
         self._closed = False
         self._unclean_marked = False
@@ -51,6 +73,10 @@ class Database:
         # index files live next to the database file; the LSM directory is created only when needed
         self.indexes = IndexManager(self.pool, path + ".idx", fsync=c.fsync, policy=index_policy)
         self.indexes.on_change = self._index_changed
+        if self.transaction_manager is not None:
+            self.indexes.latch = self.transaction_manager.latch
+        from ..query.orm import ORM
+        self.orm = ORM(self)
         self._recover()
 
     open = classmethod(lambda cls, path, config=None, encryption=None, index_policy=None:
@@ -63,7 +89,13 @@ class Database:
     # reference counts are recomputed from the tables (objects nobody references are freed, which also
     # reclaims the pages an interrupted `put` left behind).  Pages leaked by an interrupted index
     # operation are not reclaimed because page garbage collection is unavailable.
+    # A transaction-enabled database replays its log first (see `coredb.recovery.aries`), so the rebuilt
+    # indexes describe the recovered rows.
     def _recover(self) -> None:
+        if self.last_recovery["records_scanned"]:
+            for name, info in self._meta["tables"].items():
+                if info.get("versioned"):
+                    self._open_raw(name).recompute_header()      # row and page counters are not logged
         was_clean = self._meta.get("clean", True)
         has_objects = "objects" in self._meta
         if not self._meta["indexes"] and not has_objects:
@@ -82,21 +114,78 @@ class Database:
         if self._unclean_marked:
             return
         self._meta["clean"] = False
-        self._catalog.save(self._meta)
-        self.pool.checkpoint()                     # the flag must be on disk before any index page is
+        self._save_catalog()
+        self._sync()                               # the flag must be on disk before any index page is
         self._unclean_marked = True
+
+    def _sync(self) -> None:
+        self.pool.checkpoint()
+        if self.wal is not None:
+            self.disk.sync(force_fsync=True)
+
+    def _save_catalog(self) -> None:
+        self._catalog.save(self._meta)
+        if self.wal is not None:                   # DDL is not logged: it is durable when it returns
+            self._sync()
 
     def _index_changed(self, what: str, name: str) -> None:
         if what == "drop":
             self._meta["indexes"].pop(name, None)
         else:
             self._meta["indexes"][name] = self.indexes.get(name).defn.to_dict()
-        self._catalog.save(self._meta)
+        self._save_catalog()
 
     def _attach_indexes(self, name: str, raw: StorageLayout) -> None:
         for iname, d in sorted(self._meta["indexes"].items()):
             if d["table"] == name and iname not in self.indexes._by_name:
-                self.indexes.open(IndexDef.from_dict(d), raw, rebuild=getattr(self, "_recovering", False))
+                self.indexes.open(IndexDef.from_dict(d), raw, rebuild=getattr(self, "_recovering", False),
+                                  release=self.wal is None)
+
+    # ---- transactions --------------------------------------------------------------
+    def _current_transaction(self) -> Optional[Transaction]:
+        return self.transaction_manager and self.transaction_manager.current
+
+    def _transactions(self) -> TransactionManager:
+        if self.transaction_manager is None:
+            raise TransactionError("transactions are disabled: use Config(transactions=True)")
+        return self.transaction_manager
+
+    def _no_transactions(self, action: str) -> None:
+        """Schema changes are not versioned, so they wait for no one and tolerate no open transaction."""
+        if self.transaction_manager is not None and self.transaction_manager.active_transactions:
+            raise TransactionError(f"{action} is not allowed while a transaction is active")
+
+    def begin(self, isolation: str = "read committed") -> Transaction:
+        """Start a transaction ("read committed", "repeatable read" or "serializable").  It also becomes
+        the current transaction of this thread: operations without an explicit `txn` join it."""
+        return self._transactions().begin(isolation)
+
+    def commit(self, txn: Transaction) -> None:
+        self._transactions().commit(txn)
+
+    def abort(self, txn: Transaction) -> None:
+        self._transactions().abort(txn)
+
+    @contextmanager
+    def transaction(self, isolation: str = "read committed"):
+        """`with db.transaction():` commits at the end of the block and aborts if it raises."""
+        txn = self.begin(isolation)
+        try:
+            yield txn
+        except BaseException:
+            self.transaction_manager.abort_if_active(txn)
+            raise
+        self.commit(txn)
+
+    def _control_transaction(self, action: str) -> None:
+        manager = self._transactions()
+        if action == "BEGIN":
+            manager.begin(session=True)
+            return
+        txn = manager.current
+        if txn is None:
+            raise TransactionError("no active transaction")
+        (manager.commit if action == "COMMIT" else manager.abort)(txn)
 
     # ---- DDL ---------------------------------------------------------------------
     def create_table(self, name: str, schema: Union[Schema, Sequence[Column]],
@@ -106,6 +195,7 @@ class Database:
                      foreign_keys: Optional[Sequence[ForeignKey]] = None) -> StorageLayout:
         """Create a table.  `object_columns` names VARCHAR / TEXT columns that hold object references
         (see `Database.objects`); the engine keeps the reference counts of those objects correct."""
+        self._no_transactions("CREATE TABLE")
         if name in self._meta["tables"]:
             raise CatalogError(f"table {name!r} already exists")
         schema = schema if isinstance(schema, Schema) else Schema(schema)
@@ -114,19 +204,22 @@ class Database:
         self._validate_keys(name, schema, primary, foreign)
         if primary:
             schema = Schema(replace(c, nullable=False) if c.name in primary else c for c in schema)
-        obj_cols = list(object_columns or [])
+        obj_cols = list(object_columns or [c.name for c in schema if c.object_column])
         for c in obj_cols:
             if schema.column(c).type.value not in ("VARCHAR", "TEXT"):
                 raise SchemaError(f"object column {c!r} must be VARCHAR or TEXT")
         if len(set(obj_cols)) != len(obj_cols):
             raise SchemaError("duplicate object column")
         layout = (layout or self.config.default_layout).lower()
-        raw = get_layout(layout).create(self.pool, schema)
+        versioned = self.wal is not None and layout == "nsm" and not obj_cols
+        raw = self._create_raw(name, schema, layout, versioned)
         entry = {"layout": layout, "header_page": raw.header_page_id, "schema": schema.to_dict()}
         if obj_cols:
             entry["object_columns"] = obj_cols
+        if versioned:
+            entry["versioned"] = True
         self._meta["tables"][name] = entry
-        self._catalog.save(self._meta)
+        self._save_catalog()
         table = self._wrap(name, raw)
         self._open[name] = table
         try:
@@ -134,41 +227,68 @@ class Database:
                 self.add_primary_key(name, primary)
             if foreign:
                 entry["foreign_keys"] = [fk.to_dict() for fk in foreign]
-                self._catalog.save(self._meta)
+                self._save_catalog()
         except BaseException:
             self.drop_table(name)
             raise
         return table
 
+    def _create_raw(self, name: str, schema: Schema, layout: str, versioned: bool) -> StorageLayout:
+        if versioned:
+            return VersionedTable.create(self.pool, schema, name, self.transaction_manager)
+        return get_layout(layout).create(self.pool, schema)
+
+    def _open_raw(self, name: str) -> StorageLayout:
+        info = self._meta["tables"][name]
+        schema = Schema.from_dict(info["schema"])
+        if info.get("versioned"):
+            return VersionedTable.open(self.pool, schema, info["header_page"], name, self.transaction_manager)
+        return get_layout(info["layout"]).open(self.pool, schema, info["header_page"])
+
     def _wrap(self, name: str, raw: StorageLayout) -> StorageLayout:
+        """Layers from the inside out: storage, indexes, object references, key constraints, transactions."""
+        if raw.versioned:
+            table = ConstraintTable(VersionedIndexedTable(raw, name, self.indexes), name, self)
+            return TransactionalTable(table, name, self.transaction_manager)
         table: StorageLayout = IndexedTable(raw, name, self.indexes)
         cols = self._meta["tables"][name].get("object_columns")
         if cols:
             table = ObjectTable(table, name, cols, lambda: self.objects)
-        return ConstraintTable(table, name, self)
+        table = ConstraintTable(table, name, self)
+        if self.transaction_manager is not None:
+            table = TransactionGuardTable(table, name, self.transaction_manager, self._has_keys)
+        return table
 
     def table(self, name: str) -> StorageLayout:
         if name in self._open:
             return self._open[name]
-        try:
-            info = self._meta["tables"][name]
-        except KeyError:
-            raise CatalogError(f"no such table {name!r}") from None
-        schema = Schema.from_dict(info["schema"])
-        raw = get_layout(info["layout"]).open(self.pool, schema, info["header_page"])
+        if name not in self._meta["tables"]:
+            raise CatalogError(f"no such table {name!r}")
+        raw = self._open_raw(name)
         self._attach_indexes(name, raw)
         table = self._wrap(name, raw)
         self._open[name] = table
         return table
 
     def drop_table(self, name: str) -> None:
+        self._no_transactions("DROP TABLE")
         t = self.table(name)
         if any(child != name for child, _ in self._referencing(name)):
             raise ConstraintError(f"table {name!r} is referenced by a foreign key")
+        if self.wal is not None:
+            # Forget the table durably before its pages are freed and can be reused: neither the catalog
+            # nor the log that a crash would replay may still refer to them.
+            self.checkpoint()
+            del self._meta["tables"][name]
+            self._meta["indexes"] = {n: d for n, d in self._meta["indexes"].items() if d["table"] != name}
+            self._open.pop(name)
+            self._save_catalog()
+            t.drop()
+            return
         t.drop()                                   # drops the table's indexes first, then its pages
         del self._meta["tables"][name]
         self._open.pop(name, None)
-        self._catalog.save(self._meta)
+        self._save_catalog()
 
     def tables(self) -> List[str]:
         return sorted(self._meta["tables"])
@@ -186,6 +306,22 @@ class Database:
 
     def _primary_index(self, table: str):
         return self.indexes.get(self._meta["tables"][table]["primary_index"])
+
+    def _has_keys(self, table: str) -> bool:
+        return any(self.constraints(table)) or any(True for _ in self._referencing(table))
+
+    def _key_rids(self, table: str, values: Sequence, mode: str) -> list:
+        """Rows of `table` whose primary key is `values` in the latest state.  Inside a transaction the
+        key is locked (mode "S" or "X") until the transaction ends."""
+        index = self._primary_index(table)
+        key = index.key_for_values(values)
+        if key is None:
+            return []
+        txn = self._current_transaction()
+        if txn is not None:
+            self.lock_manager.acquire(txn, index.key_resource(key), mode)
+        t = self.table(table)
+        return t.live_rids(index, key) if t.versioned else index.rids_for(values)
 
     def _referencing(self, table: str):
         for name in self.tables():
@@ -212,6 +348,7 @@ class Database:
                     raise ConstraintError("foreign-key column types must match")
 
     def add_primary_key(self, table: str, columns: Sequence[str]) -> None:
+        self._no_transactions("ALTER TABLE")
         t = self.table(table)
         primary, foreign = self.constraints(table)
         columns = (columns,) if isinstance(columns, str) else tuple(columns)
@@ -225,9 +362,10 @@ class Database:
         self.create_index(table, columns, name=index_name, kind="btree", unique=True)
         entry = self._meta["tables"][table]
         entry["primary_key"], entry["primary_index"] = list(columns), index_name
-        self._catalog.save(self._meta)
+        self._save_catalog()
 
     def drop_primary_key(self, table: str) -> None:
+        self._no_transactions("ALTER TABLE")
         primary, _ = self.constraints(table)
         if not primary:
             raise ConstraintError("table has no primary key")
@@ -237,29 +375,30 @@ class Database:
         self.indexes.drop(entry["primary_index"])
         entry.pop("primary_key")
         entry.pop("primary_index")
-        self._catalog.save(self._meta)
+        self._save_catalog()
 
     def add_foreign_key(self, table: str, foreign_key: ForeignKey) -> None:
+        self._no_transactions("ALTER TABLE")
         t = self.table(table)
         primary, foreign = self.constraints(table)
         if foreign_key in foreign:
             raise ConstraintError("foreign key already exists")
         self._validate_keys(table, t.schema, primary, (foreign_key,))
-        index = self._primary_index(foreign_key.table)
         for _, values in t.scan(foreign_key.columns):
-            if all(v is not None for v in values) and not index.rids_for(values):
+            if all(v is not None for v in values) and not self._key_rids(foreign_key.table, values, "S"):
                 raise ConstraintError("existing row violates foreign key")
         self._meta["tables"][table]["foreign_keys"] = [fk.to_dict() for fk in (*foreign, foreign_key)]
-        self._catalog.save(self._meta)
+        self._save_catalog()
 
     def drop_foreign_key(self, table: str, columns: Sequence[str]) -> None:
+        self._no_transactions("ALTER TABLE")
         _, foreign = self.constraints(table)
         columns = (columns,) if isinstance(columns, str) else tuple(columns)
         matches = [fk for fk in foreign if fk.columns == columns]
         if len(matches) != 1:
             raise ConstraintError("foreign-key column list must identify exactly one constraint")
         self._meta["tables"][table]["foreign_keys"] = [fk.to_dict() for fk in foreign if fk != matches[0]]
-        self._catalog.save(self._meta)
+        self._save_catalog()
 
     def truncate_table(self, name: str) -> int:
         """Delete all rows, preserving the schema, indexes and object semantics."""
@@ -269,6 +408,7 @@ class Database:
         """Add a nullable column or drop an unreferenced column, keeping indexes and references."""
         if (add is None) == (drop is None):
             raise SchemaError("specify exactly one column to add or drop")
+        self._no_transactions("ALTER TABLE")
         t = self.table(name)
         entry = self._meta["tables"][name]
         primary, foreign = self.constraints(name)
@@ -286,10 +426,11 @@ class Database:
                 raise ConstraintError("cannot drop a column used by an index, key or object declaration")
             schema = Schema(c for c in t.schema if c.name != drop)
             transform = lambda row: row[:pos] + row[pos + 1:]
-        new = get_layout(t.layout_name).create(self.pool, schema)
+        new = self._create_raw(name, schema, t.layout_name, t.versioned)
         try:
-            for _, row in old.scan():
-                new.insert(transform(row))
+            with self.transaction() if t.versioned else nullcontext():
+                for _, row in old.scan():
+                    new.insert(transform(row))
             new.flush_meta()
         except BaseException:
             new.drop()
@@ -315,14 +456,16 @@ class Database:
                 raise MutationRecoveryError("ALTER index rebuild and recovery failed", committed=None) from recovery
             new.drop()
             raise original
-        adapter = t.wrapped
+        adapter = t.wrapped if self.wal is None else t.wrapped.wrapped     # below the constraint layer
         indexed = adapter.wrapped if isinstance(adapter, ObjectTable) else adapter
         indexed.inner, indexed.schema, indexed.header_page_id = new, schema, new.header_page_id
         if isinstance(adapter, ObjectTable):
             adapter.schema, adapter.header_page_id = schema, new.header_page_id
             adapter._pos = [schema.index(c) for c in adapter.columns]
         entry["schema"], entry["header_page"] = schema.to_dict(), new.header_page_id
-        self._catalog.save(self._meta)
+        self._save_catalog()
+        if self.wal is not None:
+            self.checkpoint()                      # before the old pages are freed; see drop_table
         old.drop()
 
     # ---- indexes -------------------------------------------------------------------
@@ -334,6 +477,7 @@ class Database:
         `unique` indexes are always B+ Trees.  `options` are LSM options (memtable_bytes,
         compaction_threshold, size_ratio, auto_compact, sparse_interval).
         """
+        self._no_transactions("CREATE INDEX")
         cols = [columns] if isinstance(columns, str) else list(columns)
         t = self.table(table)
         self._mark_unclean()
@@ -341,6 +485,7 @@ class Database:
         return m.name
 
     def drop_index(self, name: str) -> None:
+        self._no_transactions("DROP INDEX")
         if any(t.get("primary_index") == name for t in self._meta["tables"].values()):
             raise ConstraintError("drop the primary-key constraint before dropping its index")
         self.indexes.drop(name)
@@ -361,7 +506,7 @@ class Database:
             self._mark_unclean()
             if state is None:
                 self._meta["objects"] = store.state()
-                self._catalog.save(self._meta)
+                self._save_catalog()
             self._objects = store
         return self._objects
 
@@ -369,17 +514,52 @@ class Database:
         return list(self._meta["tables"][table].get("object_columns", []))
 
     # ---- queries --------------------------------------------------------------------
-    def execute(self, statement, params=None, *, options=None):
-        """Execute one SQL statement or a query AST with safely bound parameters."""
+    def execute(self, statement, params=None, *, options=None, txn: Optional[Transaction] = None,
+                force_full_scan: bool = False):
+        """Execute one SQL statement or a query AST with safely bound parameters.
+
+        The statement belongs to `txn`, else to the thread's current transaction, else (INSERT, UPDATE,
+        DELETE and TRUNCATE on a versioned table) to a transaction of its own.  It reads one snapshot,
+        and a statement that fails aborts its whole transaction.
+        """
         from ..errors import ParameterError
+        from ..query.ast import Delete, Insert, TransactionControl, Truncate, Update
         from ..query.parser import parse
+        from ..query.plan import QueryOptions
         from ..query.statements import execute_statement
 
-        if isinstance(statement, str):
-            statement = parse(statement, params)
-        elif params is not None:
-            raise ParameterError("parameters can only be supplied to SQL text")
-        return execute_statement(self, statement, options)
+        if force_full_scan:
+            options = replace(options or QueryOptions(), use_indexes=False)
+        manager = self.transaction_manager
+        if manager is None and txn is not None:
+            raise TransactionError("transactions are disabled")
+        txn = txn or self._current_transaction()
+        try:
+            if isinstance(statement, str):
+                statement = parse(statement, params)
+            elif params is not None:
+                raise ParameterError("parameters can only be supplied to SQL text")
+            if manager is None:
+                return execute_statement(self, statement, options)
+            if isinstance(statement, TransactionControl):
+                if statement.action == "BEGIN":
+                    return execute_statement(self, statement, options)
+                with manager.bind(txn) if txn is not None else nullcontext():
+                    return execute_statement(self, statement, options)
+            own = (txn is None and isinstance(statement, (Insert, Update, Delete, Truncate))
+                   and self.table(statement.table).versioned)
+            if own:
+                txn = manager.begin()
+            with manager.bind(txn) if txn is not None else nullcontext(), manager.statement():
+                result = execute_statement(self, statement, options)
+            if own:
+                manager.commit(txn)
+            return result
+        except BaseException:
+            begin = isinstance(statement, TransactionControl) and statement.action == "BEGIN"
+            if txn is not None and not begin:
+                manager.abort_if_active(txn)
+            raise
 
     def explain(self, statement, params=None, *, options=None, analyze=False):
         """Return the physical plan for a SELECT, optionally with measured execution."""
@@ -395,7 +575,8 @@ class Database:
         if not isinstance(statement, Query):
             raise QueryError("EXPLAIN requires a SELECT query")
         executor = QueryExecutor(self, options)
-        return executor.execute(statement).plan if analyze else executor.explain(statement)
+        with self.transaction_manager.statement() if self.transaction_manager else nullcontext():
+            return executor.execute(statement).plan if analyze else executor.explain(statement)
 
     def model(self, table: str, alias: Optional[str] = None):
         """Return a database-bound ORM model for an existing table."""
@@ -433,22 +614,41 @@ class Database:
 
     # ---- lifecycle -------------------------------------------------------------------
     def checkpoint(self) -> None:
-        for t in self._open.values():
-            t.flush_meta()
-        self.indexes.flush_all()
-        self.pool.checkpoint()
+        """Write everything to disk; with transactions, recovery then starts from here."""
+        with self.transaction_manager.latch if self.transaction_manager else nullcontext():
+            fire("checkpoint-before-wal")
+            for t in self._open.values():
+                t.flush_meta()
+            self.indexes.flush_all()
+            self._sync()
+            self._log_checkpoint()
+        fire("checkpoint-after-wal")
+
+    def _log_checkpoint(self) -> None:
+        if self.transaction_manager is None:
+            return
+        active = {txn.id: {"state": txn.state.value, "last_lsn": txn.last_lsn}
+                  for txn in self.transaction_manager.active_transactions.values()}
+        Checkpoint(self.disk.path, self.wal).write(active, self.pool.dirty_page_table())
 
     def close(self) -> None:
         if self._closed:
             return
+        if self.transaction_manager is not None:
+            for txn in self.transaction_manager.active_transactions.values():
+                self.transaction_manager.abort(txn)
         for t in self._open.values():
             t.flush_meta()
         self.indexes.close_all()
+        self._sync()
         if self._unclean_marked:
             self._meta["clean"] = True
             self._catalog.save(self._meta)
-        self.pool.checkpoint()
+            self._sync()
+        self._log_checkpoint()
         self.disk.close()
+        if self.wal is not None:
+            self.wal.close()
         self._closed = True
 
     def __enter__(self) -> "Database":
