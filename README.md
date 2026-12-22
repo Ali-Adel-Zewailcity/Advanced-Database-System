@@ -18,7 +18,7 @@ python -m applications.demo
 python quality/run_all.py verify
 ```
 
-For PowerShell use `.venv\\Scripts\\Activate.ps1` and `$env:PYTHONPATH="engine/src"`.
+For PowerShell use `.\.venv\Scripts\Activate.ps1` and `$env:PYTHONPATH="engine/src"`.
 The demo starts three temporary CoreDB processes, loads 64 products, compares
 index and scan results, prints the revenue plan, commits orders for 20.48 and
 11.85, forces a lock upgrade cycle, checks exact search, replicates receipts

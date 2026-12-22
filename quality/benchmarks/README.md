@@ -2,7 +2,7 @@
 
 This directory contains reproducible performance benchmarks for **CoreDB** (`engine/src/coredb`) and its real-world applications (`applications/`).
 
-Unlike unit tests (which verify functional correctness in `quality/tests/`), benchmarks do analysis to system under controlled, deterministic workloads.
+Each benchmark runs a controlled workload and records data for the [final report](../reports/README.md). The [tests](../tests/) check functional correctness separately.
 
 ---
 
@@ -19,24 +19,25 @@ quality/
 │       └── run.py                 Self-contained benchmark entry point for a feature or comparison
 ├── analysis/
 │   └── results/                   AUTO-GENERATED: Raw JSON metrics (*.json) & plots (figures/*.png)
-└── reports/                       HAND-WRITTEN: Markdown analysis & architectural findings
+└── reports/                       Technical report, analysis and architecture notes
 ```
 
 * **`quality/benchmarks/<topic>/run.py`:** Each subsystem, data structure, algorithm, or application comparison gets its own `<topic>/` folder with a `run.py` entry point.
 * **`quality/analysis/results/`:** Build artifacts generated automatically by `run.py`. Never edit these files by hand.
-* **`quality/reports/`:** Human-written Markdown reports that interpret the generated JSON metrics and embed the generated figures (`../analysis/results/figures/<name>.png`).
+* **`quality/reports/`:** Technical reports that interpret the generated JSON metrics and embed the generated figures (`../analysis/results/figures/<name>.png`).
 
 ---
 
 ## Running Benchmarks
 
-No package installation is required—`harness.py` automatically resolves and adds `engine/src` to `sys.path`. Only `matplotlib` is needed to render charts:
+From the repository root, install the plotting, retail baseline and embedding dependencies in a Python 3.12 virtual environment. The harness adds the local engine source to the import path. The first full vector benchmark downloads the [pretrained model](../../applications/README.md#rebuild-the-embeddings).
 
 ```bash
-pip install matplotlib
+python -m pip install -r requirements.txt
+python quality/run_all.py benchmarks
 ```
 
-Run any benchmark directly using Python:
+To run one topic, substitute its directory name in the command below. The index benchmark takes `--balanced` or `--stress` and the query benchmark takes `--repeats 5` for the reported configuration.
 
 ```bash
 python quality/benchmarks/<topic>/run.py
