@@ -1518,3 +1518,33 @@ datasets. Direct storage, table and object methods outside a transaction are
 single-threaded maintenance/bulk-load APIs. Use SQL/ORM or an explicit
 transaction for concurrent or durable writes. Never retain raw index, object,
 buffer or disk handles across a commit. Use one process per database path.
+
+### Distributed database
+
+`coredb.distributed.Cluster(root, members=3, shards=2, timeout=10)` starts local
+worker processes, elects a leader and owns their private pipe addresses.
+Use a context manager or `close()`. One caller serializes requests.
+`shard(key)` maps an unsigned 63-bit ID by modulo. `commit(changes, request_id=None)`
+takes a mapping of IDs to JSON values (at most 3000 encoded bytes), with None
+for deletion. It returns the committed log position. Set a unique string request
+ID to deduplicate retries. `read(key=None)` checks a majority, then reads one
+key or merges all shards. `replica(node, shard=None)` is an inspection read
+without a quorum check. `status(node)` returns term, vote, role, last log
+term/index, committed and applied indices and timeout ticks. `workers`,
+`leader` and `next_index` expose routing state. `stop(node)` terminates a process,
+`start(node)` restarts and synchronizes it, `elect()` advances logical timeout
+ticks and `heartbeat()` replicates and returns matched indices.
+Unavailable indicates loss of confirmation. A failed call can have committed.
+
+`distributed.node.serve(pipe, root, identity, members, shards)` dispatches to
+one Node per worker. `tick(ticks=1)`, `vote(term,candidate,last)` and
+`elect(term,voters)` run an election. `propose(request,batch)` appends an entry,
+`packet(next_index)` builds AppendEntries and
+`append(term,prev,prev_term,entries,commit)` checks the prefix and repairs
+conflicts. `advance(matches)` requires a majority for a current-term entry.
+`rows(shard=None,key=None)` reads applied data. The persistent log contains
+cross-shard mutations and election no-ops. Term, vote, log and commit are
+atomically replaced before acknowledgment. The CoreDB progress row advances in
+the same transaction as the batch, so startup replays just the missing suffix.
+Membership and routing are static, the log is rewritten in full, and time
+advances on coordinator calls. No background network election is assumed.
