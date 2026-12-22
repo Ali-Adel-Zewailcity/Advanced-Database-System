@@ -238,6 +238,9 @@ class ConstraintTable:
     def _scan_records(self, txn: Optional[Transaction] = None):
         return self._table._scan_records(txn)
 
+    def recompute_header(self) -> None:
+        self._table.recompute_header()
+
     def insert_many(
         self,
         rows: Iterable[Sequence],

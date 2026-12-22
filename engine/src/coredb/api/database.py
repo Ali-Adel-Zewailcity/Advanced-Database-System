@@ -15,6 +15,9 @@ from ..config import Config
 from ..errors import CatalogError
 from ..errors import TransactionError
 from ..recovery.wal import WAL
+from ..recovery.aries import ARIES
+from ..recovery.checkpoint import Checkpoint
+from ..recovery.failpoints import fire
 from ..index.index_manager import IndexManager
 from ..query.engine import QueryEngine
 from ..storage.disk_manager import DiskManager
@@ -47,6 +50,27 @@ class Database:
             wal=self.wal,
             **c.policy_options,
         )
+        self.last_recovery = {
+            "records_scanned": 0,
+            "redone": 0,
+            "undone": 0,
+            "duration": 0.0,
+        }
+        if c.transactions:
+            checkpoint = Checkpoint(path, self.wal)
+            recovery = ARIES(
+                self.wal,
+                self.disk,
+                self.pool,
+                checkpoint=checkpoint,
+            )
+            stats = recovery.recover()
+            self.last_recovery = {
+                "records_scanned": stats.records_scanned,
+                "redone": stats.redone,
+                "undone": stats.undone,
+                "duration": stats.duration,
+            }
         lsm_root = str(Path(self.disk.path).with_suffix(".lsm"))
         self.indexes = IndexManager(self.pool, lsm_root_dir=lsm_root)
         self.transaction_manager = (
@@ -68,10 +92,32 @@ class Database:
             self.disk.set_root_page(CatalogStore.init_root(self.pool))
         self._catalog = CatalogStore(self.pool, self.disk.root_page_id)
         self._meta: dict = self._catalog.load()
+        self._meta.setdefault("indexes", {})
         self._open: Dict[str, StorageLayout] = {}
         self._closed = False
+        self._rebuild_indexes_after_recovery()
+        self._rebuild_indexes_after_recovery()
 
     open = classmethod(lambda cls, path, config=None: cls(path, config))
+
+    def _rebuild_indexes_after_recovery(self) -> None:
+        if not self.config.transactions or not self.last_recovery["records_scanned"]:
+            return
+        for table_name, info in self._meta["tables"].items():
+            if not info.get("versioned", False):
+                continue
+            table = self.table(table_name)
+            table.recompute_header()
+            specs = self._meta["indexes"].get(table_name, {})
+            for column, spec in specs.items():
+                self.indexes.create_index(
+                    table,
+                    column,
+                    index_name=spec.get("name"),
+                    index_type=spec.get("index_type", "btree"),
+                    unique=spec.get("unique", False),
+                    populate=True,
+                )
 
     def _current_transaction(self) -> Optional[Transaction]:
         if self.transaction_manager is None:
@@ -148,6 +194,9 @@ class Database:
                                       "schema": schema.to_dict(),
                                       "versioned": versioned}
         self._catalog.save(self._meta)
+        if self.config.transactions:
+            self.pool.flush_all()
+            self.disk.sync(force_fsync=True)
         self._open[name] = table
         self.indexes.register_table(table)
         self.query.register_table(table)
@@ -193,7 +242,16 @@ class Database:
         """Create an index on an open table through the shared M1/M2 manager."""
         self._require_no_active_transaction()
         table = self.table(table_name)
-        return self.indexes.create_index(table, column_name, **options)
+        index = self.indexes.create_index(table, column_name, **options)
+        self._meta.setdefault("indexes", {}).setdefault(table_name, {})[
+            column_name
+        ] = {
+            "name": index.name,
+            "index_type": index.index_type,
+            "unique": index.unique,
+        }
+        self._catalog.save(self._meta)
+        return index
 
     def execute(
         self,
@@ -273,8 +331,31 @@ class Database:
 
     # ---- lifecycle ------------------------------------------------------------------
     def checkpoint(self) -> None:
+        fire("checkpoint-before-wal")
         for t in self._open.values():
             t.flush_meta()
+        if self.transaction_manager is not None:
+            transaction_table = {
+                txn.id: {
+                    "state": txn.state.value,
+                    "last_lsn": txn.last_lsn,
+                }
+                for txn in self.transaction_manager.active_transactions.values()
+            }
+            dirty_page_table = {
+                page_id: frame.rec_lsn
+                for page_id, frame in (
+                    (pid, self.pool._frames[self.pool._page_table.get(pid)])
+                    for pid in self.pool.resident_pages()
+                    if self.pool._page_table.get(pid) is not None
+                )
+                if frame.dirty and frame.rec_lsn
+            }
+            Checkpoint(self.disk.path, self.wal).write(
+                transaction_table,
+                dirty_page_table,
+            )
+        fire("checkpoint-after-wal")
         self.indexes.flush_all()
         self.pool.checkpoint()
 

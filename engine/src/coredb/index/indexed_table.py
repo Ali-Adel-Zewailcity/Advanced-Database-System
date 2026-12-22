@@ -191,3 +191,6 @@ class IndexedTable:
 
     def drop(self) -> None:
         self._table.drop()
+
+    def recompute_header(self) -> None:
+        self._table.recompute_header()

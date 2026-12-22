@@ -114,7 +114,10 @@ class DiskManager:
     def allocate_page(self) -> int:
         with self._lock:
             self.stats.allocations += 1
-            return self.directory.allocate()
+            page_id = self.directory.allocate()
+            if self.wal is not None:
+                self.sync(force_fsync=True)
+            return page_id
 
     def free_page(self, page_id: int) -> None:
         with self._lock:
@@ -144,10 +147,10 @@ class DiskManager:
         return os.path.getsize(self.path)
 
     # ---- lifecycle -------------------------------------------------------
-    def sync(self) -> None:
+    def sync(self, force_fsync: bool = False) -> None:
         with self._lock:
             self._f.flush()
-            if self.fsync:
+            if self.fsync or force_fsync:
                 os.fsync(self._f.fileno())
 
     def close(self) -> None:

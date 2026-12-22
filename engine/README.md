@@ -119,6 +119,7 @@ The public facade. Exports `Database`.
 | `reset_stats` | none | None | Zeroes the pool and disk counters. |
 | `checkpoint` | none | None | Persists table metadata, writes every dirty page and syncs the file. |
 | `close` | none | None | Checkpoints and closes the file; safe to call twice. |
+| `last_recovery` | dict | Recovery counts (`records_scanned`, `redone`, `undone`) and `duration` in seconds. |
 
 SQL lifecycle statements `BEGIN`, `COMMIT`, and `ROLLBACK` are recognized only when
 they are the first token. Table and column names may still use those words.
@@ -261,6 +262,51 @@ Recovery primitives. Exports `WAL`, `WalRecord`, `WriteAheadLog`.
 `WriteAheadLog` is an alias for `WAL`.
 
 ---
+
+#### Module `coredb.recovery.aries`
+
+**Class `ARIES`**: Analysis, Redo, and Undo recovery over the database WAL.
+
+`ARIES(wal: WAL, disk: DiskManager, pool: BufferPool, checkpoint: Optional[Checkpoint] = None)`.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `recover` | none | RecoveryStats | Runs Analysis, Redo, and Undo and returns counts and duration. |
+
+**Class `RecoveryStats`** (dataclass): `records_scanned`, `redone`, `undone`, and `duration`.
+
+Analysis reconstructs active transactions and dirty-page recLSNs from the latest checkpoint
+or WAL start. Redo repeats history from the smallest recLSN and applies records only when
+the page-LSN is older. Undo writes restart-safe CLRs and appends ABORT/END for losers.
+
+#### Module `coredb.recovery.checkpoint`
+
+**Class `Checkpoint`**: fuzzy checkpoint writer.
+
+`Checkpoint(database_path: str, wal: WAL)`.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `write` | `transaction_table: Mapping`, `dirty_page_table: Mapping` | int | Appends checkpoint records, flushes the WAL, and atomically replaces `<db path>.checkpoint`. |
+| `latest_lsn` | none | int | Latest checkpoint LSN from the master file. |
+
+#### Module `coredb.recovery.failpoints`
+
+Named no-op hooks used for crash injection.
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `register` | `name: str`, `hook: Callable[[], None]` | None | Registers a hook. |
+| `unregister` | `name: str` | None | Removes a hook. |
+| `clear` | none | None | Removes all hooks. |
+| `fire` | `name: str` | None | Executes the registered hook when present. |
+| `exit_hook` | `name: str` | Callable[[], None] | Returns a hook that terminates the process with `os._exit(99)`. |
+
+Recovery limitations:
+
+- Old-version cleanup is not implemented.
+- Leaked pages from interrupted allocation or recovery are acceptable.
+- Indexes are rebuilt from visible heap versions after recovery.
 
 ### Sub-package `coredb.transaction`
 
@@ -424,7 +470,7 @@ Page-granular file I/O. Internal constants: `_HEADER` (file-header struct).
 | `write_page` | `page_id: int`, `data: bytes-like` | None | Writes one page of data. |
 | `page_count` | property | int | Number of allocated pages. |
 | `file_size` | none | int | File size in bytes. |
-| `sync` | none | None | Flushes to the OS (and `os.fsync` if `fsync`). |
+| `sync` | `force_fsync: bool = False` | None | Flushes to the OS and fsyncs when `fsync` or `force_fsync` is true. |
 | `close` | none | None | Syncs and closes the file. |
 
 Internal methods `_read_phys`, `_write_phys`, `_new_phys` and `_write_header` are called by `PageDirectory`.

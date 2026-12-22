@@ -51,7 +51,7 @@ class VersionedTable:
         result = cls(table, transaction_manager, key_columns)
         txn = transaction_manager.begin()
         try:
-            for page_id in (table.header_page_id, table._first):
+            for page_id in (table._first,):
                 lsn = transaction_manager.record_write(
                     txn,
                     {
@@ -61,9 +61,8 @@ class VersionedTable:
                     },
                     undo=False,
                 )
-                if page_id == table._first:
-                    with table.pool.pin(page_id, write=True, lsn=lsn) as frame:
-                        LoggedSlottedPage(frame.data).page_lsn = lsn
+                with table.pool.pin(page_id, write=True, lsn=lsn) as frame:
+                    LoggedSlottedPage(frame.data).page_lsn = lsn
             transaction_manager.commit(txn)
         except BaseException:
             transaction_manager.abort(txn)
@@ -402,3 +401,6 @@ class VersionedTable:
 
     def rebuild_free_space_map(self) -> None:
         self._table.rebuild_free_space_map()
+
+    def recompute_header(self) -> None:
+        self._table.recompute_header()

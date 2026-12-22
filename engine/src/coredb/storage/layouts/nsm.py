@@ -252,6 +252,15 @@ class NSMTable(StorageLayout):
             if free > 32:
                 self._fsm[pid] = free
 
+    def recompute_header(self) -> None:
+        """Recompute table metadata from the physical heap chain."""
+        pages = self._chain()
+        self._first = pages[0] if pages else INVALID_PAGE_ID
+        self._last = pages[-1] if pages else INVALID_PAGE_ID
+        self._pages = len(pages)
+        self._rows = sum(1 for _ in self.scan_raw())
+        self.flush_meta()
+
     def drop(self) -> None:
         for pid in self._chain():
             self.pool.delete_page(pid)
