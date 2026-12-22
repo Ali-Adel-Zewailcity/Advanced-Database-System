@@ -67,7 +67,10 @@ def benchmark(db, queries, reference, options, repeats):
     run()  # identical warm-up trace for each candidate
     db.reset_stats()
     start_cycles = thread_cycles()
-    seconds, results = timed(run, repeats=repeats)
+    from harness import summarize
+    runs = [timed(run, repeats=1) for _ in range(repeats)]
+    timing = summarize([s for s, _ in runs])
+    seconds, results = timing["p50_ms"] / 1000, runs[-1][1]
     end_cycles = thread_cycles()
     stats = db.stats()
     plans = [r.plan for r in results]
@@ -82,7 +85,7 @@ def benchmark(db, queries, reference, options, repeats):
         tracemalloc.stop()
     result = {
         "options": asdict(options),
-        "seconds": seconds,
+        "seconds": seconds, "timing": timing,
         "cpu_seconds_last_trace": metrics.pop("cpu_seconds"),
         "thread_cycles_per_trace": None if start_cycles is None or end_cycles is None else
         (end_cycles - start_cycles) // repeats,

@@ -89,3 +89,19 @@ def save_figure(fig, name: str) -> Path:
     fig.savefig(path, dpi=130)
     plt.close(fig)
     return path
+
+
+def summarize(seconds):
+    """Keep raw observations alongside latency and serial completion rate."""
+    return {"samples_ms": [s * 1000 for s in seconds],
+            "mean_ms": statistics.mean(seconds) * 1000,
+            "stdev_ms": statistics.pstdev(seconds) * 1000,
+            "p50_ms": statistics.median(seconds) * 1000,
+            "p95_ms": sorted(seconds)[int(0.95 * len(seconds))] * 1000,
+            "ops_s": 1 / statistics.mean(seconds)}
+
+
+def measure(fn, repeats=5):
+    """One warm-up followed by independent wall-clock observations."""
+    fn()
+    return summarize([timed(fn, repeats=1)[0] for _ in range(repeats)])

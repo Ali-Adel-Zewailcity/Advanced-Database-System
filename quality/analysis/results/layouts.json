@@ -1,0 +1,104 @@
+{
+  "environment": {
+    "python": "3.12.14",
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "cpu_count": 3,
+    "coredb": "0.3.0"
+  },
+  "config": {
+    "rows": 40000,
+    "frames": 128,
+    "policy": "lru",
+    "seed": 7,
+    "repeats": 3,
+    "page_size": 4096
+  },
+  "layouts": {
+    "nsm": {
+      "bulk_load": {
+        "seconds": 0.3967
+      },
+      "storage": {
+        "pages": 820,
+        "bytes": 3358720,
+        "file_bytes": 3375104
+      },
+      "full_scan_all_columns": {
+        "seconds": 0.1923,
+        "page_misses": 819,
+        "hit_ratio": 0.0
+      },
+      "sum_1_column": {
+        "seconds": 0.2036,
+        "page_misses": 819,
+        "hit_ratio": 0.0
+      },
+      "sum_2_columns": {
+        "seconds": 0.2201,
+        "page_misses": 819,
+        "hit_ratio": 0.0
+      },
+      "point_lookup_2000": {
+        "seconds": 0.0245,
+        "page_misses": 1691,
+        "hit_ratio": 0.1545
+      },
+      "update_1_attr_1000": {
+        "seconds": 0.0352,
+        "page_misses": 862,
+        "hit_ratio": 0.5716
+      },
+      "oltp_insert_3000": {
+        "seconds": 0.0412,
+        "page_misses": 4,
+        "hit_ratio": 0.9987
+      }
+    },
+    "dsm": {
+      "bulk_load": {
+        "seconds": 0.5652
+      },
+      "storage": {
+        "pages": 826,
+        "bytes": 3383296,
+        "file_bytes": 3399680
+      },
+      "full_scan_all_columns": {
+        "seconds": 0.2057,
+        "page_misses": 817,
+        "hit_ratio": 0.0
+      },
+      "sum_1_column": {
+        "seconds": 0.0148,
+        "page_misses": 25,
+        "hit_ratio": 0.6833
+      },
+      "sum_2_columns": {
+        "seconds": 0.0676,
+        "page_misses": 146,
+        "hit_ratio": 0.0833
+      },
+      "point_lookup_2000": {
+        "seconds": 0.1257,
+        "page_misses": 13012,
+        "hit_ratio": 0.1867
+      },
+      "update_1_attr_1000": {
+        "seconds": 0.1428,
+        "page_misses": 100,
+        "hit_ratio": 0.9837
+      },
+      "oltp_insert_3000": {
+        "seconds": 0.2411,
+        "page_misses": 7,
+        "hit_ratio": 0.9999
+      },
+      "sort_by_price": {
+        "seconds": 0.6551,
+        "page_misses": 921,
+        "hit_ratio": 0.6579
+      }
+    }
+  }
+}
