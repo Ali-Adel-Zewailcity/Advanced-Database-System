@@ -1,0 +1,56 @@
+Workers [{'id': 0, 'role': 'leader', 'term': 1, 'vote': 0, 'last': (1, 1), 'commit': 1, 'applied': 1, 'timeout': 3}, {'id': 1, 'role': 'follower', 'term': 1, 'vote': 0, 'last': (1, 1), 'commit': 1, 'applied': 1, 'timeout': 4}, {'id': 2, 'role': 'follower', 'term': 1, 'vote': 0, 'last': (1, 1), 'commit': 1, 'applied': 1, 'timeout': 5}]
+Tables ['customers', 'inventory_stock', 'product_categories', 'products', 'purchase_order_items', 'purchase_orders', 'return_items', 'returns', 'sales_order_items', 'sales_orders', 'supplier_products', 'suppliers', 'vec_products', 'vector_catalog']
+[(1, 'Travel Hiking backpack in navy', Decimal('6.37'))]
+Project [rows=1.0, cost=3.3, actual=1, batches=1] expressions=['products.id', 'products.name', 'products.unit_price']
+└─ PushedFilter [rows=1.0, cost=3.3, actual=1, batches=1] predicate==(products.id, 1)
+   └─ IndexScan [rows=1.0, cost=3.2, actual=1, batches=1] table=products, alias=products, layout=nsm, columns=['id', 'name', 'unit_price'], indexes=['_pk_0a3e27b8ca818264d75c8d816c12922c']
+Optimizer decisions
+  - products: column mask ['id', 'name', 'unit_price']
+  - products: pushed =(products.id, 1)
+  - products: _pk_0a3e27b8ca818264d75c8d816c12922c; candidates _pk_0a3e27b8ca818264d75c8d816c12922c~1 RID(s); scan cost 7.2, chosen 3.2
+[(1, 'Travel Hiking backpack in navy', Decimal('6.37')), (2, 'Travel Insulated flask in navy', Decimal('7.74'))]
+Sort [rows=2.0, cost=5.0, actual=2, batches=1] order=[(2, False), (0, False)]
+└─ Project [rows=2.0, cost=4.6, actual=2, batches=1] expressions=['products.id', 'products.name', 'products.unit_price']
+   └─ PushedFilter [rows=2.0, cost=4.5, actual=2, batches=1] predicate=BETWEEN(products.unit_price, 5, 9)
+      └─ IndexScan [rows=2.0, cost=4.4, actual=2, batches=1] table=products, alias=products, layout=nsm, columns=['id', 'name', 'unit_price'], indexes=['idx_products_unit_price']
+Optimizer decisions
+  - products: column mask ['id', 'name', 'unit_price']
+  - products: pushed BETWEEN(products.unit_price, 5, 9)
+  - products: idx_products_unit_price; candidates idx_products_unit_price~2 RID(s); scan cost 7.2, chosen 4.4
+COMMIT 1 {'order': 1, 'total': '20.48'} shard 1
+COMMIT 2 {'order': 2, 'total': '11.85'} shard 0
+Revenue
+[('Kitchen', Decimal('11.85')), ('Travel', Decimal('20.48'))]
+Sort [rows=0.0, cost=67.6, actual=2, batches=1] order=[(0, False)]
+└─ Aggregate [rows=0.0, cost=67.6, actual=2, batches=1] group_by=['c.name'], having=None
+   └─ NestedLoopJoin [rows=0.0, cost=67.6, actual=3, batches=1] kind=INNER, condition=AND(=(i.product_id, p.id), =(p.category_id, c.id)), algorithm_costs={'nested_loop': 51.84, 'hash': 70.36449999999999, 'sort_merge': 384.3645}
+      ├─ NestedLoopJoin [rows=0.3, cost=8.6, actual=12, batches=1] kind=INNER, condition=True, algorithm_costs={'nested_loop': 1}
+      │  ├─ NestedLoopJoin [rows=0.1, cost=5.3, actual=3, batches=1] kind=INNER, condition==(o.id, i.order_id), algorithm_costs={'nested_loop': 1, 'hash': 9.135, 'sort_merge': 4.889887502163469}
+      │  │  ├─ PushedFilter [rows=0.1, cost=2.2, actual=2, batches=1] predicate=AND(AND(>=(o.created_at, datetime.datetime(2025, 1, 1, 0, 0, tzinfo=datetime.timezone.utc)), <(o.created_at, datetime.datetime(2025, 1, 2, 0, 0, tzinfo=datetime.timezone.utc))), IN(o.status, 'confirmed', 'processing', 'shipped', 'delivered'))
+      │  │  │  └─ SequentialScan [rows=2.0, cost=2.1, actual=2, batches=1] table=sales_orders, alias=o, layout=nsm, columns=['id', 'status', 'created_at'], indexes=[]
+      │  │  └─ SequentialScan [rows=3.0, cost=2.1, actual=3, batches=1] table=sales_order_items, alias=i, layout=nsm, columns=['order_id', 'product_id', 'quantity', 'unit_price'], indexes=[]
+      │  └─ SequentialScan [rows=4.0, cost=2.2, actual=4, batches=1] table=product_categories, alias=c, layout=nsm, columns=['id', 'name'], indexes=[]
+      └─ SequentialScan [rows=64.0, cost=7.2, actual=64, batches=1] table=products, alias=p, layout=nsm, columns=['id', 'category_id'], indexes=[]
+Optimizer decisions
+  - o: column mask ['id', 'status', 'created_at']
+  - o: pushed AND(AND(>=(o.created_at, datetime.datetime(2025, 1, 1, 0, 0, tzinfo=datetime.timezone.utc)), <(o.created_at, datetime.datetime(2025, 1, 2, 0, 0, tzinfo=datetime.timezone.utc))), IN(o.status, 'confirmed', 'processing', 'shipped', 'delivered'))
+  - o: sequential scan; candidates none; scan cost 2.1, chosen 2.1
+  - i: column mask ['order_id', 'product_id', 'quantity', 'unit_price']
+  - i: sequential scan; candidates none; scan cost 2.1, chosen 2.1
+  - p: column mask ['id', 'category_id']
+  - p: sequential scan; candidates none; scan cost 7.2, chosen 7.2
+  - c: column mask ['id', 'name']
+  - c: sequential scan; candidates none; scan cost 2.2, chosen 2.2
+  - join order starts with o (estimated 0.1 rows)
+  - join ['o'] with ['i']: nested_loop, costs {'nested_loop': 1, 'hash': 9.13, 'sort_merge': 4.89}
+  - join order adds i
+  - join ['i', 'o'] with ['c']: nested_loop, costs {'nested_loop': 1}
+  - join order adds c
+  - join ['c', 'i', 'o'] with ['p']: nested_loop, costs {'nested_loop': 51.84, 'hash': 70.36, 'sort_merge': 384.36}
+  - join order adds p
+Concurrent reservations ['aborted', 'committed'] cycle [128043839114724663415450909644298629665, 205208912330598830083263755331443069186, 128043839114724663415450909644298629665]
+Available and reserved (97, 3)
+Exact top five matched independent scan [49, 33, 17, 1, 51] filtered IVF [33, 17, 1, 35, 19]
+Replicated receipts at index 2 {2: {'order': 2, 'total': '11.85'}, 1: {'order': 1, 'total': '20.48'}}
+Leader changed 0 to 1 replicas agree {'id': 0, 'role': 'follower', 'term': 2, 'vote': None, 'last': (2, 4), 'commit': 4, 'applied': 4, 'timeout': 3}
+Reopen checks passed
