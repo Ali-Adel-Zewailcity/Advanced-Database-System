@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 # run straight from the repository: no installation needed
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "engine" / "src"))
 
 from coredb import Config, Database
