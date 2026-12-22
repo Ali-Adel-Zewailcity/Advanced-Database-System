@@ -25,7 +25,7 @@ Top-level package; re-exports the public API (`Database`, `Config`, `Column`, `S
 
 | Global variable | Type | Description |
 |---|---|---|
-| `__version__` | str | Package version, `"0.2.0"`. |
+| `__version__` | str | Package version, `"0.3.0"`. |
 | `__all__` | List[str] | `Database`, `Config`, `auto_buffer_frames`, `Column`, `DataType`, `Schema`, `BufferPool`, `DiskManager`, `available_policies`, `BPlusTree`, `LSMTree`, `IndexedTable`, `IndexManager`, `IndexSelectionPolicy`, `WorkloadProfile`, `ObjectStore`, the encryption-hook classes, `ForeignKey`, `Expression`, `Model`, `ORMQuery`, `Record`, `QueryOptions`, `QueryPlan`, `QueryResult`, `func`, `parse` and `__version__`. Every exception of `coredb.errors` is accessible from the package. |
 
 #### Module `coredb.config`
@@ -1124,8 +1124,7 @@ DDL uses immediate primary and foreign keys with RESTRICT semantics. Column addi
 tables must be nullable; columns referenced by indexes, keys or object declarations must be released
 from those dependencies before dropping them. There is no general SQL default-expression or cascade
 action grammar. The supported query form uses base-table sources and correlated EXISTS/IN subqueries.
-SQL transaction syntax, concurrent statement isolation and crash-atomic multi-row mutations are
-outside this query layer. Each committed row follows the guarantees of its underlying table adapters.
+Database.execute handles transaction control before parsing and wraps each modifying statement in a transaction.
 
 #### Module `coredb.query.ast`
 
@@ -1462,6 +1461,7 @@ with Database("app.coredb") as db:
 ```
 
 The reference above describes the symbols and signatures implemented under `engine/src/coredb/`. Private names beginning with `_` are implementation details and are intentionally not part of the public API reference.
+
 ### Transactions and recovery internals
 
 `transaction.locks.LockManager` offers `acquire(tid, key, mode="X", timeout=10)` and

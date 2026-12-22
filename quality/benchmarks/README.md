@@ -173,3 +173,22 @@ if __name__ == "__main__":
    * `quality/.tmp/` is completely removed after completion.
 2. Some benchmark files needs arguments before run; Use `python quality/benchmarks/index_structures/run.py --<option>` to specify argument options. Refer to each benchmark module **docstring** to have an idea about supported run options.
 3. Document the findings and trade-offs in `quality/reports/`, linking any generated figures via `../analysis/results/figures/<name>.png`.
+## Integrated experiments
+
+From the repository root install `requirements.txt` and use
+`python quality/run_all.py` to refresh the tests, demo, raw data and charts.
+Run `python quality/run_all.py verify` for just the tests and demonstration.
+The extended runner executes the following additional benchmarks individually.
+
+| Command | What the raw data includes |
+|---|---|
+| `python quality/benchmarks/recovery/run.py` | Disposable retail stores, child exit code, WAL bytes, redo/undo actions, service restart and integrity checks |
+| `python quality/benchmarks/distributed/run.py` | One and three processes, two shards, read and write timing, failover, replay and loss of quorum |
+| `python quality/benchmarks/vector_search/run.py` | MiniLM inference, exact vs independent scan, IVF build, memory, recall, filters, sizes and per-query latency |
+| `python quality/benchmarks/retail_applications/run.py` | Matched CoreDB and SQLAlchemy traces, aggregate results, image checks and timings |
+
+`harness.summarize(seconds)` retains observations, population standard
+deviation, p50, nearest-rank p95 for these sample sizes, and serial operations
+per second. `measure(fn, repeats=5)` warms once then times five calls.
+A write warm-up is part of the final state of both retail stores. The raw
+measurements and plots are tracked so benchmarks can be reviewed offline.

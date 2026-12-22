@@ -48,7 +48,7 @@ Optimizer decisions
   - join order adds c
   - join ['c', 'i', 'o'] with ['p']: nested_loop, costs {'nested_loop': 51.84, 'hash': 70.36, 'sort_merge': 384.36}
   - join order adds p
-Concurrent reservations ['aborted', 'committed'] cycle [128043839114724663415450909644298629665, 205208912330598830083263755331443069186, 128043839114724663415450909644298629665]
+Concurrent reservations ['aborted', 'committed'] cycle [213919333399689255380647709745424998516, 176180505397635681341554580237593318394, 213919333399689255380647709745424998516]
 Available and reserved (97, 3)
 Exact top five matched independent scan [49, 33, 17, 1, 51] filtered IVF [33, 17, 1, 35, 19]
 Replicated receipts at index 2 {2: {'order': 2, 'total': '11.85'}, 1: {'order': 1, 'total': '20.48'}}
