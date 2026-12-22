@@ -496,8 +496,9 @@ class Database:
         self.transaction_manager.view().table(name)
         return self._handles.setdefault(name, _TableHandle(self.transaction_manager, name))
 
-    def create_table(self, name, *args, **kwargs):
-        self.transaction_manager.view(True).create_table(name, *args, **kwargs)
+    def create_table(self, name, schema, layout=None, object_columns=None, primary_key=None, foreign_keys=None):
+        self.transaction_manager.view(True).create_table(
+            name, schema, layout, object_columns, primary_key, foreign_keys)
         return self.table(name)
 
     model = _Store.model

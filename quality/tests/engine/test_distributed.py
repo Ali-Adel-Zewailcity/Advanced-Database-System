@@ -49,3 +49,31 @@ def test_uncommitted_minority_suffix_is_reconciled(tmp_path):
         c.commit({1: 5, 2: 6})
         c.start(leader)
         assert all(c.replica(n) == {1: 5, 2: 6} for n in c.workers)
+
+
+def test_leader_dies_after_replication_before_decision(tmp_path):
+    with Cluster(tmp_path) as cluster:
+        old = cluster.leader
+        cluster._call(old, "propose", "in-flight", [[1, "17"], [2, "23"]])
+        cluster.heartbeat()
+        assert all(not cluster.replica(n) for n in cluster.workers)
+        cluster.stop(old)
+        cluster.elect()
+        assert cluster.read() == {1: 17, 2: 23}
+        pos = cluster.commit({1: 17, 2: 23}, "in-flight")
+        assert pos == 2
+        cluster.start(old)
+        assert cluster.replica(old) == cluster.read()
+
+
+def test_minority_election_and_static_topology(tmp_path):
+    with Cluster(tmp_path) as cluster:
+        cluster.stop(0)
+        cluster.stop(1)
+        with pytest.raises(Unavailable):
+            cluster.elect()
+        cluster.start(1)
+        cluster.commit({1: False, 2: "ok"})
+        assert cluster.read() == {1: False, 2: "ok"}
+    with pytest.raises(ValueError):
+        Cluster(tmp_path, shards=3)

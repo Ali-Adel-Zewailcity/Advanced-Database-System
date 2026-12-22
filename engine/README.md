@@ -1577,3 +1577,10 @@ committed SQL mutation the next approximate lookup rebuilds from the native
 rows. Private transactions use exact search. Change the source and its
 embedding in the same transaction via upsert/delete. Arbitrary writes to the
 backing tables bypass this application contract.
+
+A transaction's `base` references a `Generation(creator, born, ended=None)`.
+Its `visible(timestamp)` test uses a half-open lifetime. The manager's
+`committed` generation closes at the next writer's publication. Physical
+rows in a retained snapshot inherit that lifetime, even when a newer store
+has reused their slots. Generation counters are process-local because no
+snapshot can outlive restart. WAL transaction identifiers persist.

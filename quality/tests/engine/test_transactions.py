@@ -112,3 +112,39 @@ def test_timeout_and_rollback(stock):
         tm.lock("row", "S")
         workers.submit(contender).result()
     assert qty(stock) == 10 and not tm.locks.graph
+
+
+def test_old_rows_and_index_survive_delete_until_snapshot_ends(stock):
+    db = stock
+    with db.transaction("repeatable read") as txn, ThreadPoolExecutor(1) as worker:
+        worker.submit(db.execute, "DELETE FROM stock").result()
+        assert txn.base.ended is not None
+        assert db.execute("SELECT id FROM stock WHERE qty = 10").rows == [(1,)]
+    assert db.execute("SELECT id FROM stock WHERE qty = 10").rows == []
+
+
+@pytest.mark.parametrize("point,expected", [("before_commit", 10), ("after_commit", 3)])
+def test_journal_error_restores_btree_lsm_and_transaction_state(stock, point, expected):
+    def interrupt(phase):
+        if phase == point:
+            raise InterruptedError
+
+    db = stock
+    db.transaction_manager.journal.failpoint = interrupt
+    with pytest.raises(InterruptedError):
+        with db.transaction() as txn:
+            db.execute("UPDATE stock SET qty = 3 WHERE id = 1")
+    assert txn.state == ("COMMITTED" if expected == 3 else "ABORTED")
+    assert qty(db) == expected
+    index = db.indexes.get("by_qty")
+    assert len(index.rids_for((expected,))) == 1
+    assert not index.rids_for((13 - expected,))
+
+
+def test_unwrapped_table_write_cannot_clobber_active_writer(stock):
+    table = stock.table("stock")
+    with stock.transaction(), ThreadPoolExecutor(1) as worker:
+        stock.execute("UPDATE stock SET qty = 6")
+        with pytest.raises(TransactionError):
+            worker.submit(lambda: table.insert((2, 7))).result()
+    assert qty(stock) == 6

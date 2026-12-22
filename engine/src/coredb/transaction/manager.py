@@ -15,6 +15,18 @@ from .recovery import Journal, files
 
 
 @dataclass
+class Generation:
+    """All rows in one snapshot share the same creator and visibility interval."""
+
+    creator: int
+    born: int
+    ended: int | None = None
+
+    def visible(self, timestamp):
+        return self.born <= timestamp and (self.ended is None or timestamp < self.ended)
+
+
+@dataclass
 class Transaction:
     transaction_id: int
     isolation: str
@@ -24,6 +36,7 @@ class Transaction:
     commit_ts: int | None = None
     last_lsn: int = 0
     writing: bool = False
+    base: Generation | None = None
     version: object = None
     workspace: object = None
 
@@ -39,6 +52,7 @@ class TransactionManager:
         self.session = threading.local()
         self.live = factory(self.path)
         self.generation = 0
+        self.committed = Generation(0, 0)
         self.active = {}
         self.closed = False
 
@@ -62,6 +76,7 @@ class TransactionManager:
         finally:
             self.live = self.factory(self.path)
         txn.version = self.factory(target)
+        txn.base = self.committed
         txn.snapshot_ts = self.generation
 
     def begin(self, isolation="read committed"):
@@ -99,13 +114,15 @@ class TransactionManager:
         if self.closed:
             raise TransactionError("closed database")
         if txn is None:
+            if write and self.active:
+                raise TransactionError("use a transaction for concurrent table writes")
             return self.live
         if write and not txn.writing:
             self.lock(("database",), "X")
             with self.gate:
                 if txn.version is None:
                     self._snapshot(txn)
-                elif txn.snapshot_ts != self.generation:
+                elif not txn.base.visible(self.generation):
                     self.abort(txn)
                     raise SerializationError(
                         "snapshot was superseded by another writer"
@@ -115,7 +132,11 @@ class TransactionManager:
             self.lock(("database",), "S")
         if txn.version is None:
             txn.snapshot_ts = self.generation
-        return txn.version or self.live
+        if txn.version is not None and (
+            txn.writing or txn.base.visible(txn.snapshot_ts)
+        ):
+            return txn.version
+        return self.live
 
     def _release(self, txn):
         try:
@@ -143,12 +164,19 @@ class TransactionManager:
                         self.last_recovery = self.journal.recover()
                         raise
                     finally:
+                        if txn.state == "COMMITTED":
+                            self.generation += 1
+                            self.committed.ended = self.generation
+                            self.committed = Generation(
+                                txn.transaction_id, self.generation
+                            )
+                            txn.commit_ts = time.time_ns()
                         self.live = self.factory(self.path)
-                    self.generation += 1
                 txn.state = "COMMITTED"
                 txn.commit_ts = time.time_ns()
             except BaseException:
-                txn.state = "ABORTED"
+                if txn.state != "COMMITTED":
+                    txn.state = "ABORTED"
                 raise
             finally:
                 self._release(txn)

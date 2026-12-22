@@ -147,6 +147,7 @@ class Journal:
             self._apply(delta, 1)
         self.failpoint("before_commit")
         txn.last_lsn = self.append("COMMIT", tid, prev=txn.last_lsn)
+        txn.state = "COMMITTED"
         self.failpoint("after_commit")
         self._checkpoint(tid)
 
