@@ -1562,3 +1562,18 @@ IDs. `topk(records, query, k)` uses a bounded heap ordered by descending dot
 product then ascending ID. `Cluster.nearest(query, k)` merges each shard's
 `Node.nearest(shard, query, k)` over small JSON payloads containing a vector
 field of the query dimension. It includes the quorum check and pipe calls.
+
+### Approximate search and hybrid filters
+
+`VectorStore.build(lists=12)` builds an in-memory `vector.ivf.IVF(records,
+lists=12, iterations=5)`. Spherical k-means starts from seeded samples and
+alternates nearest-centroid assignment and unit-length mean updates.
+`index.centers` and `index.buckets` contain centroids and full-precision
+decoded posting lists. `search(query, k, probes, eligible)` chooses the
+nearest lists, filters by eligible ID set and reranks candidates exactly.
+On VectorStore, omit `probes` for exact search or pass a positive number of
+lists. Sparse filters expand the probe count until k candidates or exhaustion. After restart or a
+committed SQL mutation the next approximate lookup rebuilds from the native
+rows. Private transactions use exact search. Change the source and its
+embedding in the same transaction via upsert/delete. Arbitrary writes to the
+backing tables bypass this application contract.

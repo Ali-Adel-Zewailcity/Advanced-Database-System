@@ -35,6 +35,9 @@ class VectorStore:
             raise ValueError("dimension must be 1..768")
         self.db, self.name, self.dimension, self.model = db, name, dimension, model
         self.table = "vec_" + name
+        self.index = None
+        self._generation = None
+        self._lists = 12
         self.codec = struct.Struct(f"<{dimension}f")
         if self.table not in db.tables():
             with self._transaction():
@@ -91,10 +94,28 @@ class VectorStore:
             raise ValueError("select a single id column")
         return {r[0] for r in result}
 
-    def search(self, query, k, *, sql=None, params=None):
+    def build(self, lists=12):
+        from .ivf import IVF
+
+        manager = self.db.transaction_manager
+        if manager.current:
+            raise ValueError("build the shared index outside a transaction")
+        with manager.gate:
+            self.index = IVF(self.records(), lists)
+            self._lists = lists
+            self._generation = manager.generation
+            return self.index
+
+    def search(self, query, k, *, sql=None, params=None, probes=None):
         query = unit(query, self.dimension)
-        with self.db.transaction_manager.gate:
+        manager = self.db.transaction_manager
+        manager.view()
+        with manager.gate:
             eligible = self._eligible(sql, params)
+            if probes is not None and not manager.current:
+                if self.index is None or self._generation != manager.generation:
+                    self.build(self._lists)
+                return self.index.search(query, k, probes, eligible)
             return topk(
                 (
                     (key, v)
