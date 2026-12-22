@@ -26,7 +26,7 @@ from .object_table import ObjectTable
 from .constraint_table import ConstraintTable
 
 
-class Database:
+class _Store:
     def __init__(self, path: str, config: Optional[Config] = None,
                  encryption: Optional[EncryptionHook] = None,
                  index_policy: Optional[IndexSelectionPolicy] = None):
@@ -455,4 +455,105 @@ class Database:
         return self
 
     def __exit__(self, *exc) -> None:
+        self.close()
+
+
+class _TableHandle:
+    """Resolve retained table handles against the calling session's version."""
+
+    def __init__(self, manager, name):
+        self.manager, self.name = manager, name
+
+    def __getattr__(self, attr):
+        write = attr in {"insert", "insert_many", "update", "update_column", "delete",
+                         "truncate", "sort_by", "drop"}
+        return getattr(self.manager.view(write).table(self.name), attr)
+
+
+class Database:
+    """Share one handle among threads. A session is local to its thread."""
+
+    def __init__(self, path, config=None, encryption=None, index_policy=None):
+        from ..transaction.manager import TransactionManager
+
+        def open_store(filename):
+            return _Store(str(filename), config, encryption, index_policy)
+
+        self.transaction_manager = TransactionManager(path, open_store)
+        self._handles = {}
+
+    open = classmethod(lambda cls, path, config=None, encryption=None, index_policy=None:
+                       cls(path, config, encryption, index_policy))
+    replacement_policies = staticmethod(available_policies)
+
+    def __getattr__(self, name):
+        write = name in {"create_index", "drop_index", "drop_table", "alter_table", "truncate_table",
+                         "add_primary_key", "drop_primary_key", "add_foreign_key", "drop_foreign_key",
+                         "objects", "recount_objects"}
+        return getattr(self.transaction_manager.view(write), name)
+
+    def table(self, name):
+        self.transaction_manager.view().table(name)
+        return self._handles.setdefault(name, _TableHandle(self.transaction_manager, name))
+
+    def create_table(self, name, *args, **kwargs):
+        self.transaction_manager.view(True).create_table(name, *args, **kwargs)
+        return self.table(name)
+
+    model = _Store.model
+
+    def begin(self, isolation="read committed"):
+        return self.transaction_manager.begin(isolation)
+
+    def commit(self, txn=None):
+        self.transaction_manager.commit(txn or self.transaction_manager.current)
+
+    def abort(self, txn=None):
+        self.transaction_manager.abort(txn or self.transaction_manager.current)
+
+    def transaction(self, isolation="read committed"):
+        return self.transaction_manager.transaction(isolation)
+
+    @property
+    def last_recovery(self):
+        return self.transaction_manager.last_recovery
+
+    def execute(self, statement, params=None, *, options=None):
+        from ..errors import ParameterError
+        from ..query.ast import Query
+        from ..query.parser import parse
+        from ..query.plan import QueryResult
+        from ..query.statements import execute_statement
+
+        manager = self.transaction_manager
+        try:
+            if isinstance(statement, str):
+                command = statement.strip().removesuffix(";").strip()
+                control = {"BEGIN": self.begin, "COMMIT": self.commit, "ROLLBACK": self.abort}
+                if command in control and params is None:
+                    control[command]()
+                    return QueryResult()
+                statement = parse(statement, params)
+            elif params is not None:
+                raise ParameterError("parameters can only be supplied to SQL text")
+            write = not isinstance(statement, Query)
+            if write and not manager.current:
+                with self.transaction():
+                    return execute_statement(manager.view(True), statement, options)
+            # Never sleep on a database lock while holding the publication latch.
+            manager.view(write)
+            with manager.gate:
+                return execute_statement(manager.view(), statement, options)
+        except BaseException:
+            if manager.current:
+                self.abort()
+            raise
+
+    def close(self):
+        self.transaction_manager.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
         self.close()

@@ -11,7 +11,7 @@ from .security import AuthenticatedStreamHook, CallbackEncryptionHook, Encryptio
 from .objects import ObjectStore
 from .query import Expression, Model, ORMQuery, QueryOptions, QueryPlan, QueryResult, Record, func, parse
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = ["Database", "Config", "auto_buffer_frames", "Column", "DataType", "Schema",
            "BufferPool", "DiskManager", "available_policies", "BPlusTree", "LSMTree",
            "IndexedTable", "IndexManager", "IndexSelectionPolicy", "WorkloadProfile", "ObjectStore", "AuthenticatedStreamHook",

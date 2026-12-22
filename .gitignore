@@ -8,3 +8,9 @@ build/
 *.docx
 docs/
 .venv
+quality/.tmp/
+*.db.wal
+*.db.idx/
+*.db.checkpoint
+.coredb-*/
+.models/

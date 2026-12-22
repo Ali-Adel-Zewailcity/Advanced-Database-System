@@ -1482,3 +1482,39 @@ recLSN and undoes incomplete writes backwards with durable CLRs. Exact block
 comparison supplies idempotence in place of an embedded pageLSN. The single
 writer and forced pages make the dirty table empty at every END.
 `failpoint(phase)` is an injectable callback for process termination tests.
+
+### Transactional database interface
+
+Share **one** `Database(path, config=None, encryption=None, index_policy=None)`
+among threads for a given file. Each thread owns at most one transaction.
+`begin(isolation="read committed")`, `commit(txn=None)`, `abort(txn=None)` and
+`with db.transaction(isolation) as txn` delegate to `transaction.manager.TransactionManager`.
+SQL accepts BEGIN, COMMIT and ROLLBACK. SQL and ORM mutations outside a transaction
+autocommit, including DDL. Statement errors abort the entire transaction.
+`last_recovery` reports records, dirty keys, redo start, blocks changed and duration in seconds.
+
+`Transaction` holds a UUID integer transaction_id, isolation, start_ts and commit_ts
+(wall-clock ns), snapshot_ts (generation), state, last_lsn, writing flag,
+private version and temporary workspace. The manager exposes `current`, `active`,
+`locks`, `journal`, `generation`, `live`, and `lock(key, mode="X", timeout=10)`.
+`view(write=False)` selects the caller's visible store. The private `_Store`
+implements the underlying database operations described above. A retained
+table handle resolves the corresponding table in the current version.
+
+| Isolation | Read visibility | Write conflict |
+|---|---|---|
+| read committed | Latest committed generation per statement, then own writes | Take a database X lock before evaluating the mutation. Separate reads can change. |
+| repeatable read | Private generation from BEGIN, including old rows after deletes | Abort stale snapshots on first write, even for unrelated changes. |
+| serializable | S on first read, held to end | Upgrade to X on write. A cycle aborts its closing requester. |
+
+The version unit is the entire paged store. Rows inherit their generation's
+creator and lifetime. A delete means absence in the successor version. Older
+versions, their index entries and object pages remain in the reader's private
+copy until completion. A writer's temporary files are disposable until WAL
+publication. Normal rollback discards them. A hard process exit can leave
+orphaned .coredb-* working directories, disposable with all handles stopped.
+One writer, database-size copies and a growing WAL favor small instructional
+datasets. Direct storage, table and object methods outside a transaction are
+single-threaded maintenance/bulk-load APIs. Use SQL/ORM or an explicit
+transaction for concurrent or durable writes. Never retain raw index, object,
+buffer or disk handles across a commit. Use one process per database path.
