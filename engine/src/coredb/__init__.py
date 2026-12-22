@@ -13,9 +13,18 @@ from .index import (
 from .query import QueryEngine, QueryResult
 from .storage import DiskManager
 from .storage import ObjectStore, AuthenticatedStreamHook
+from .transaction import (
+    LockManager,
+    Transaction,
+    TransactionManager,
+    TransactionState,
+    WaitForGraph,
+)
 
 __version__ = "0.1.0"
 __all__ = ["Database", "Config", "auto_buffer_frames", "Column", "DataType", "Schema",
            "BufferPool", "DiskManager", "available_policies", "BPlusTreeIndex",
            "LSMTreeIndex", "IndexManager", "WorkloadProfile", "QueryEngine",
-           "QueryResult", "ObjectStore", "AuthenticatedStreamHook", "__version__"]
+           "QueryResult", "ObjectStore", "AuthenticatedStreamHook", "LockManager",
+           "Transaction", "TransactionManager", "TransactionState", "WaitForGraph",
+           "__version__"]

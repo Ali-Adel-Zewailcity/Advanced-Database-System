@@ -163,6 +163,98 @@ Recovery primitives. Exports `WAL`, `WalRecord`, `WriteAheadLog`.
 
 ---
 
+### Sub-package `coredb.transaction`
+
+Transaction lifecycle and lock management.
+
+#### Module `coredb.transaction.transaction`
+
+**Class `TransactionState`** (`str`, `Enum`): `ACTIVE`, `COMMITTED`, or `ABORTED`.
+
+**Class `Transaction`** (dataclass): transaction metadata.
+
+`Transaction(id: int, isolation: str, start_ts: int, state=ACTIVE, commit_ts=0, last_lsn=0, write_set=[], held_locks={})`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `id` | int | Unique transaction identifier. |
+| `state` | TransactionState | Current lifecycle state. |
+| `start_ts` | int | Start timestamp. |
+| `commit_ts` | int | Commit timestamp; zero until commit. |
+| `isolation` | str | `read committed`, `repeatable read`, or `serializable`. |
+| `last_lsn` | int | Latest WAL LSN written by the transaction. |
+| `write_set` | List[int] | WAL LSNs of logged writes. |
+| `held_locks` | Dict[Tuple, str] | Resource-to-mode locks held by the transaction. |
+
+#### Module `coredb.transaction.transaction_manager`
+
+**Class `TransactionManager`**: creates transactions and integrates lifecycle records with a WAL.
+
+`TransactionManager(wal: WAL, lock_manager: Optional[LockManager] = None)`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `wal` | WAL | WAL used for lifecycle and write records. |
+| `lock_manager` | LockManager | Lock manager used for transaction resources. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `begin` | `isolation: str = "read committed"` | Transaction | Creates an active transaction and appends `BEGIN`. |
+| `record_write` | `txn: Transaction`, `record: Mapping` | int | Appends a write record and adds its LSN to the transaction write set. |
+| `commit` | `txn: Transaction` | None | Appends and flushes `COMMIT`, marks the transaction committed, releases locks, and appends `END`. |
+| `abort` | `txn: Transaction` | None | Writes CLRs for the write set, appends `ABORT` and `END`, flushes, and releases locks. |
+| `get` | `txn_id: int` | Transaction | Returns a transaction by id. |
+| `active_transactions` | property | Dict[int, Transaction] | Active transactions keyed by id. |
+
+#### Module `coredb.transaction.lock_manager`
+
+**Class `LockManager`**: FIFO S/X/IX lock manager with timeout and deadlock detection.
+
+`LockManager(timeout: Optional[float] = None, deadlock_callback: Optional[Callable[[int], None]] = None)`.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `wait_for_graph` | WaitForGraph | Current wait-for graph. |
+| `last_cycle` | list[int] | Last detected cycle. |
+| `last_victim` | Optional[int] | Highest transaction id in the last cycle. |
+| `deadlocked` | Set[int] | Transactions selected as deadlock victims. |
+| `granted_locks` | Dict[Tuple, Dict[int, str]] | Granted lock modes keyed by resource and transaction id. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `acquire` | `txn: Transaction or int`, `resource: Tuple`, `mode: str`, `timeout: Optional[float] = None` | bool | Acquires S, X, or IX; waits in FIFO order when incompatible. |
+| `release` | `txn: Transaction or int`, `resource: Tuple` | None | Releases one resource lock. |
+| `release_all` | `txn: Transaction or int` | None | Releases all granted and waiting requests for a transaction. |
+| `held_locks` | `txn: Transaction or int` | Dict[Tuple, str] | Locks held by the transaction. |
+| `waiting_transactions` | `resource: Tuple` | list[int] | FIFO waiting transaction ids for a resource. |
+| `set_deadlock_callback` | `callback: Optional[Callable[[int], None]]` | None | Sets the callback invoked for a selected victim. |
+
+S/S and IX/IX are compatible. X conflicts with every other mode, and S conflicts with IX.
+
+#### Module `coredb.transaction.wait_for_graph`
+
+**Class `WaitForGraph`**: directed transaction dependency graph.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `edges` | Dict[int, Set[int]] | Current outgoing dependencies. |
+| `last_cycle` | list[int] | Last detected cycle, including the repeated start node. |
+| `last_victim` | Optional[int] | Highest transaction id in the last cycle. |
+| `has_cycle` | bool | Whether the graph currently contains a cycle. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `add_edge` | `waiter: int`, `holder: int` | Optional[list[int]] | Adds an edge and returns a detected cycle. |
+| `remove_edge` | `waiter: int`, `holder: int` | None | Removes one dependency. |
+| `remove_waiter` | `waiter: int` | None | Removes all outgoing dependencies for a waiter. |
+| `remove_txn` | `txn_id: int` | None | Removes all incoming and outgoing dependencies. |
+| `detect_cycle` | none | Optional[list[int]] | Detects a cycle with DFS. |
+| `record_cycle` | `cycle: list[int]` | None | Records a cycle and its highest-id victim. |
+| `select_victim` | `cycle: list[int]` | int | Returns the highest transaction id in a cycle. |
+| `clear` | none | None | Clears graph and evidence. |
+
+---
+
 ### Sub-package `coredb.storage`
 
 Files, pages and table layouts. Exports `DiskManager`, `IOStats`, `INVALID_PAGE_ID`, `PageType`.

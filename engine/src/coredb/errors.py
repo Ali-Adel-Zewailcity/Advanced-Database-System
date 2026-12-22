@@ -41,8 +41,6 @@ class CatalogError(DBError):
     """Unknown/duplicate table, bad layout name, ..."""
 
 
-# Milestone 2 additions
-
 class IndexError(DBError):
     """Index operation failure (duplicate key, unsupported key type, corrupt node)."""
 

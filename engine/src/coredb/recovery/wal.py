@@ -5,6 +5,7 @@ import os
 import struct
 import zlib
 from dataclasses import dataclass
+from threading import RLock
 from typing import Iterator, Mapping, Optional
 
 from ..errors import TransactionError
@@ -70,6 +71,7 @@ class WAL:
         self._records: dict[int, WalRecord] = {}
         self._last_lsn = 0
         self._flushed_lsn = 0
+        self._lock = RLock()
         self._scan_and_repair()
 
     def _scan_and_repair(self) -> None:
@@ -142,73 +144,82 @@ class WAL:
         return item
 
     def append(self, record) -> int:
-        item = self._coerce_record(record)
-        lsn = self._last_lsn + 1
-        item.lsn = lsn
-        type_code = WAL_TYPE_CODES[item.type]
-        payload = (
-            _PAYLOAD_LENGTHS.pack(len(item.before), len(item.after))
-            + item.before
-            + item.after
-        )
-        length = _HEADER.size + len(payload)
-        raw = bytearray(length)
-        _HEADER.pack_into(
-            raw,
-            0,
-            length,
-            0,
-            lsn,
-            item.prev_lsn,
-            item.txn_id,
-            type_code,
-            item.page_id,
-            item.slot,
-            item.undo_next_lsn,
-        )
-        raw[_HEADER.size:] = payload
-        crc = zlib.crc32(raw[8:]) & 0xFFFFFFFF
-        struct.pack_into("<I", raw, 4, crc)
-        self._f.seek(0, os.SEEK_END)
-        end = self._f.tell()
-        written = self._f.write(raw)
-        if written != len(raw):
-            self._f.seek(end)
-            self._f.truncate(end)
-            raise OSError("short WAL write")
-        self._records[lsn] = item
-        self._last_lsn = lsn
-        return lsn
+        with self._lock:
+            item = self._coerce_record(record)
+            lsn = self._last_lsn + 1
+            item.lsn = lsn
+            type_code = WAL_TYPE_CODES[item.type]
+            payload = (
+                _PAYLOAD_LENGTHS.pack(len(item.before), len(item.after))
+                + item.before
+                + item.after
+            )
+            length = _HEADER.size + len(payload)
+            raw = bytearray(length)
+            _HEADER.pack_into(
+                raw,
+                0,
+                length,
+                0,
+                lsn,
+                item.prev_lsn,
+                item.txn_id,
+                type_code,
+                item.page_id,
+                item.slot,
+                item.undo_next_lsn,
+            )
+            raw[_HEADER.size:] = payload
+            crc = zlib.crc32(raw[8:]) & 0xFFFFFFFF
+            struct.pack_into("<I", raw, 4, crc)
+            self._f.seek(0, os.SEEK_END)
+            end = self._f.tell()
+            written = self._f.write(raw)
+            if written != len(raw):
+                self._f.seek(end)
+                self._f.truncate(end)
+                raise OSError("short WAL write")
+            self._records[lsn] = item
+            self._last_lsn = lsn
+            return lsn
 
     def flush(self, upto_lsn: Optional[int] = None) -> None:
-        target = self._last_lsn if upto_lsn is None else upto_lsn
-        if target < 0 or target > self._last_lsn:
-            raise ValueError("upto_lsn is outside the WAL")
-        if target <= self._flushed_lsn:
-            return
-        self._f.flush()
-        os.fsync(self._f.fileno())
-        self._flushed_lsn = target
+        with self._lock:
+            target = self._last_lsn if upto_lsn is None else upto_lsn
+            if target < 0 or target > self._last_lsn:
+                raise ValueError("upto_lsn is outside the WAL")
+            if target <= self._flushed_lsn:
+                return
+            self._f.flush()
+            os.fsync(self._f.fileno())
+            self._flushed_lsn = target
 
     def read(self, lsn: int) -> WalRecord:
-        try:
-            return self._records[lsn]
-        except KeyError:
-            raise KeyError(f"unknown WAL LSN {lsn}") from None
+        with self._lock:
+            try:
+                return self._records[lsn]
+            except KeyError:
+                raise KeyError(f"unknown WAL LSN {lsn}") from None
 
     def iterate(self, from_lsn: int = 1) -> Iterator[WalRecord]:
-        for lsn in range(max(1, from_lsn), self._last_lsn + 1):
-            yield self._records[lsn]
+        with self._lock:
+            records = [
+                self._records[lsn]
+                for lsn in range(max(1, from_lsn), self._last_lsn + 1)
+            ]
+        yield from records
 
     @property
     def flushed_lsn(self) -> int:
-        return self._flushed_lsn
+        with self._lock:
+            return self._flushed_lsn
 
     def close(self) -> None:
-        if self._f.closed:
-            return
-        self.flush()
-        self._f.close()
+        with self._lock:
+            if self._f.closed:
+                return
+            self.flush()
+            self._f.close()
 
 
 WriteAheadLog = WAL
