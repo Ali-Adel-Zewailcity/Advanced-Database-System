@@ -258,7 +258,11 @@ class VersionedTable:
             old_row = self._decode(old_rec)
             key = self._key(old_row)
             self._lock_write(txn, rid, key)
-            snapshot = self._snapshot(txn)
+            snapshot = (
+                self.transaction_manager.current_timestamp()
+                if txn.isolation == "read committed"
+                else self._snapshot(txn)
+            )
             latest = self._latest_for_key(key, txn, snapshot)
             if latest is None:
                 raise RecordNotFoundError(f"no visible record at {rid}")

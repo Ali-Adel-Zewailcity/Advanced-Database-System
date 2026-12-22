@@ -24,7 +24,7 @@ Top-level package; re-exports the public API (`from coredb import Database, Conf
 | Global variable | Type | Description |
 |---|---|---|
 | `__version__` | str | Package version, `"0.1.0"`. |
-| `__all__` | List[str] | `Database`, `Config`, `auto_buffer_frames`, `Column`, `DataType`, `Schema`, `BufferPool`, `DiskManager`, `available_policies`, `__version__`. Every exception of `coredb.errors` is re-exported too. |
+| `__all__` | List[str] | Public database, transaction, recovery, index, query, and storage names. Every exception of `coredb.errors` is re-exported too. |
 
 #### Module `coredb.config`
 

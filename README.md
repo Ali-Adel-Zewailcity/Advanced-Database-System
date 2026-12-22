@@ -9,7 +9,7 @@ third-party dependencies.
 | # | Component | Purpose | Status |
 |---|---|---|---|
 | 1 | `engine/` (**coredb**) | M1 storage engine plus M2 indexing, SQL-like querying, and object storage | M1 complete; M2 integrated |
-| 2 | `applications/retail_on_coredb/` | Real-life Retail Orders application built on our own database | Planned |
+| 2 | `applications/retail_on_coredb/` | Real-life Retail Orders application built on our own database | Implemented |
 | 3 | `applications/retail_on_sqlalchemy/` | The same application built with conventional Python libraries (SQLAlchemy on the SQLite engine) | Planned |
 | 4 | `quality/` | Tests, benchmarks, analysis and reports covering all of the above | In progress |
 
@@ -56,9 +56,10 @@ Advanced-Database-System/
 │       └── storage/
 │           ├── crypto.py                    encryption hooks
 │           └── object_store.py              encrypted external object storage
-├── examples/                                components 2 and 3 (planned)
-│   ├── retail_common/                       shared schema spec, seeded data generator, workloads
-│   ├── retail_on_coredb/                    Retail Orders app built on our database
+├── applications/                           component 2
+│   ├── retail_common/schema.py             shared retail schema
+│   └── retail_on_coredb/                   Retail Orders app built on CoreDB
+├── examples/                                component 3 (planned)
 │   └── retail_on_sqlalchemy/                the same app built on SQLAlchemy + SQLite
 └── quality/                                 component 4
     ├── tests/
@@ -154,6 +155,9 @@ It demonstrates transactional purchases (create an order and update inventory to
 category and date range), product lookup and range queries, product-image object storage, vector search over embeddings, and
 partitioning by customer or region. To understand it, start from the schema in `retail_common/`, read one app, then compare it with
 the other; each app's own README will give its run command when the app is added.
+
+The CoreDB retail order flow is implemented in `applications/retail_on_coredb/`.
+It creates an order and order lines and decrements inventory in one transaction.
 
 ## How to contribute
 

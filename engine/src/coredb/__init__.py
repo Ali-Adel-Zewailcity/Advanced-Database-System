@@ -13,6 +13,7 @@ from .index import (
     WorkloadProfile,
 )
 from .query import ORM, QueryEngine, QueryResult
+from .recovery import ARIES, Checkpoint, RecoveryStats
 from .storage import DiskManager
 from .storage import ObjectStore, AuthenticatedStreamHook
 from .transaction import (
@@ -30,4 +31,5 @@ __all__ = ["Database", "Config", "auto_buffer_frames", "Column", "DataType", "Sc
            "LSMTreeIndex", "IndexManager", "WorkloadProfile", "QueryEngine",
            "QueryResult", "ORM", "ObjectStore", "AuthenticatedStreamHook", "LockManager",
            "Transaction", "TransactionManager", "TransactionState", "WaitForGraph",
-           "VersionedTable", "ConstraintTable", "IndexedTable", "__version__"]
+           "VersionedTable", "ConstraintTable", "IndexedTable", "ARIES", "Checkpoint",
+           "RecoveryStats", "__version__"]
