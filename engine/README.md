@@ -1462,3 +1462,23 @@ with Database("app.coredb") as db:
 ```
 
 The reference above describes the symbols and signatures implemented under `engine/src/coredb/`. Private names beginning with `_` are implementation details and are intentionally not part of the public API reference.
+### Transactions and recovery internals
+
+`transaction.locks.LockManager` offers `acquire(tid, key, mode="X", timeout=10)` and
+`release_all(tid)`. Its `holders`, FIFO `queues`, current wait-for `graph` and
+`last_cycle` expose contention. Shared requests coexist, an exclusive holder can
+read, and a shared holder can upgrade. The request closing a cycle is the victim.
+DeadlockError, LockTimeoutError and SerializationError derive from TransactionError.
+
+`transaction.recovery.Journal(path)` writes zlib-compressed JSON records with
+length and CRC32 framing. `append(kind, tid, **data)` returns a one-based byte LSN.
+`files(path)` enumerates the heap and LSM files. `changes(old, new, size)` yields
+file lengths and before/after blocks. `publish(txn, shadow, size)` forces each
+change before installing it and forces COMMIT before acknowledging it.
+`sync_directory(path)` persists directory entries on POSIX.
+`recover()` analyzes the tail after the last quiescent END, reconstructs
+transaction states and earliest dirty offsets, repeats history from the first
+recLSN and undoes incomplete writes backwards with durable CLRs. Exact block
+comparison supplies idempotence in place of an embedded pageLSN. The single
+writer and forced pages make the dirty table empty at every END.
+`failpoint(phase)` is an injectable callback for process termination tests.
