@@ -174,6 +174,16 @@ class Cluster:
             return self.replica(self.leader)
         return self._call(self.leader, "rows", self.shard(key), key).get(key)
 
+    def nearest(self, query, k):
+        from ..vector import unit
+
+        self.heartbeat()
+        query = unit(query, len(query))
+        results = []
+        for shard in range(self.shards):
+            results.extend(self._call(self.leader, "nearest", shard, query, k))
+        return sorted(results, key=lambda item: (-item[1], item[0]))[:k]
+
     def close(self):
         for pipe, proc in self.workers.values():
             try:

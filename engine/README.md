@@ -1548,3 +1548,17 @@ atomically replaced before acknowledgment. The CoreDB progress row advances in
 the same transaction as the batch, so startup replays just the missing suffix.
 Membership and routing are static, the log is rewritten in full, and time
 advances on coordinator calls. No background network election is assumed.
+
+### Exact cosine search
+
+`coredb.vector.VectorStore(db, name, dimension, model="supplied")` creates or
+opens a named collection with persisted model and dimension (1–768, subject
+to page capacity). `upsert(key, values, metadata=None)` and `delete(key)` use
+integer source IDs and optional text. `unit(values, dimension)` rejects
+nonfinite, zero or mismatched vectors. Store normalized little-endian float32,
+renormalize on read. `records()` yields ID/vector pairs. `search(query, k,
+sql=None, params=None)` optionally takes a parameterized SELECT of eligible
+IDs. `topk(records, query, k)` uses a bounded heap ordered by descending dot
+product then ascending ID. `Cluster.nearest(query, k)` merges each shard's
+`Node.nearest(shard, query, k)` over small JSON payloads containing a vector
+field of the query dimension. It includes the quorum check and pipe calls.

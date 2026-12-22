@@ -177,6 +177,17 @@ class Node:
         self._apply()
         return self.applied
 
+    def nearest(self, shard, query, k):
+        from ..vector import unit, topk
+
+        rows = self.rows(shard)
+        records = (
+            (key, unit(row["vector"], len(query)))
+            for key, row in rows.items()
+            if isinstance(row, dict) and "vector" in row
+        )
+        return topk(records, query, k)
+
     def rows(self, shard=None, key=None):
         result = {}
         for i in range(self.shards) if shard is None else [shard]:
