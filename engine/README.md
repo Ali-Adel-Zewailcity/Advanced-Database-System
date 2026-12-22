@@ -25,7 +25,7 @@ Top-level package; re-exports the public API (`Database`, `Config`, `Column`, `S
 
 | Global variable | Type | Description |
 |---|---|---|
-| `__version__` | str | Package version, `"0.2.0"`. |
+| `__version__` | str | Package version, `"0.3.0"`. |
 | `__all__` | List[str] | `Database`, `Config`, `auto_buffer_frames`, `Column`, `DataType`, `Schema`, `BufferPool`, `DiskManager`, `available_policies`, `BPlusTree`, `LSMTree`, `IndexedTable`, `IndexManager`, `IndexSelectionPolicy`, `WorkloadProfile`, `ObjectStore`, the encryption-hook classes, `ForeignKey`, `Expression`, `Model`, `ORMQuery`, `Record`, `QueryOptions`, `QueryPlan`, `QueryResult`, `func`, `parse` and `__version__`. Every exception of `coredb.errors` is accessible from the package. |
 
 #### Module `coredb.config`
@@ -1124,8 +1124,7 @@ DDL uses immediate primary and foreign keys with RESTRICT semantics. Column addi
 tables must be nullable; columns referenced by indexes, keys or object declarations must be released
 from those dependencies before dropping them. There is no general SQL default-expression or cascade
 action grammar. The supported query form uses base-table sources and correlated EXISTS/IN subqueries.
-SQL transaction syntax, concurrent statement isolation and crash-atomic multi-row mutations are
-outside this query layer. Each committed row follows the guarantees of its underlying table adapters.
+Database.execute handles transaction control before parsing and wraps each modifying statement in a transaction.
 
 #### Module `coredb.query.ast`
 
@@ -1462,3 +1461,126 @@ with Database("app.coredb") as db:
 ```
 
 The reference above describes the symbols and signatures implemented under `engine/src/coredb/`. Private names beginning with `_` are implementation details and are intentionally not part of the public API reference.
+
+### Transactions and recovery internals
+
+`transaction.locks.LockManager` offers `acquire(tid, key, mode="X", timeout=10)` and
+`release_all(tid)`. Its `holders`, FIFO `queues`, current wait-for `graph` and
+`last_cycle` expose contention. Shared requests coexist, an exclusive holder can
+read, and a shared holder can upgrade. The request closing a cycle is the victim.
+DeadlockError, LockTimeoutError and SerializationError derive from TransactionError.
+
+`transaction.recovery.Journal(path)` writes zlib-compressed JSON records with
+length and CRC32 framing. `append(kind, tid, **data)` returns a one-based byte LSN.
+`files(path)` enumerates the heap and LSM files. `changes(old, new, size)` yields
+file lengths and before/after blocks. `publish(txn, shadow, size)` forces each
+change before installing it and forces COMMIT before acknowledging it.
+`sync_directory(path)` persists directory entries on POSIX.
+`recover()` analyzes the tail after the last quiescent END, reconstructs
+transaction states and earliest dirty offsets, repeats history from the first
+recLSN and undoes incomplete writes backwards with durable CLRs. Exact block
+comparison supplies idempotence in place of an embedded pageLSN. The single
+writer and forced pages make the dirty table empty at every END.
+`failpoint(phase)` is an injectable callback for process termination tests.
+
+### Transactional database interface
+
+Share **one** `Database(path, config=None, encryption=None, index_policy=None)`
+among threads for a given file. Each thread owns at most one transaction.
+`begin(isolation="read committed")`, `commit(txn=None)`, `abort(txn=None)` and
+`with db.transaction(isolation) as txn` delegate to `transaction.manager.TransactionManager`.
+SQL accepts BEGIN, COMMIT and ROLLBACK. SQL and ORM mutations outside a transaction
+autocommit, including DDL. Statement errors abort the entire transaction.
+`last_recovery` reports records, dirty keys, redo start, blocks changed and duration in seconds.
+
+`Transaction` holds a UUID integer transaction_id, isolation, start_ts and commit_ts
+(wall-clock ns), snapshot_ts (generation), state, last_lsn, writing flag,
+private version and temporary workspace. The manager exposes `current`, `active`,
+`locks`, `journal`, `generation`, `live`, and `lock(key, mode="X", timeout=10)`.
+`view(write=False)` selects the caller's visible store. The private `_Store`
+implements the underlying database operations described above. A retained
+table handle resolves the corresponding table in the current version.
+
+| Isolation | Read visibility | Write conflict |
+|---|---|---|
+| read committed | Latest committed generation per statement, then own writes | Take a database X lock before evaluating the mutation. Separate reads can change. |
+| repeatable read | Private generation from BEGIN, including old rows after deletes | Abort stale snapshots on first write, even for unrelated changes. |
+| serializable | S on first read, held to end | Upgrade to X on write. A cycle aborts its closing requester. |
+
+The version unit is the entire paged store. Rows inherit their generation's
+creator and lifetime. A delete means absence in the successor version. Older
+versions, their index entries and object pages remain in the reader's private
+copy until completion. A writer's temporary files are disposable until WAL
+publication. Normal rollback discards them. A hard process exit can leave
+orphaned .coredb-* working directories, disposable with all handles stopped.
+One writer, database-size copies and a growing WAL favor small instructional
+datasets. Direct storage, table and object methods outside a transaction are
+single-threaded maintenance/bulk-load APIs. Use SQL/ORM or an explicit
+transaction for concurrent or durable writes. Never retain raw index, object,
+buffer or disk handles across a commit. Use one process per database path.
+
+### Distributed database
+
+`coredb.distributed.Cluster(root, members=3, shards=2, timeout=10)` starts local
+worker processes, elects a leader and owns their private pipe addresses.
+Use a context manager or `close()`. One caller serializes requests.
+`shard(key)` maps an unsigned 63-bit ID by modulo. `commit(changes, request_id=None)`
+takes a mapping of IDs to JSON values (at most 3000 encoded bytes), with None
+for deletion. It returns the committed log position. Set a unique string request
+ID to deduplicate retries. `read(key=None)` checks a majority, then reads one
+key or merges all shards. `replica(node, shard=None)` is an inspection read
+without a quorum check. `status(node)` returns term, vote, role, last log
+term/index, committed and applied indices and timeout ticks. `workers`,
+`leader` and `next_index` expose routing state. `stop(node)` terminates a process,
+`start(node)` restarts and synchronizes it, `elect()` advances logical timeout
+ticks and `heartbeat()` replicates and returns matched indices.
+Unavailable indicates loss of confirmation. A failed call can have committed.
+
+`distributed.node.serve(pipe, root, identity, members, shards)` dispatches to
+one Node per worker. `tick(ticks=1)`, `vote(term,candidate,last)` and
+`elect(term,voters)` run an election. `propose(request,batch)` appends an entry,
+`packet(next_index)` builds AppendEntries and
+`append(term,prev,prev_term,entries,commit)` checks the prefix and repairs
+conflicts. `advance(matches)` requires a majority for a current-term entry.
+`rows(shard=None,key=None)` reads applied data. The persistent log contains
+cross-shard mutations and election no-ops. Term, vote, log and commit are
+atomically replaced before acknowledgment. The CoreDB progress row advances in
+the same transaction as the batch, so startup replays just the missing suffix.
+Membership and routing are static, the log is rewritten in full, and time
+advances on coordinator calls. No background network election is assumed.
+
+### Exact cosine search
+
+`coredb.vector.VectorStore(db, name, dimension, model="supplied")` creates or
+opens a named collection with persisted model and dimension (1–768, subject
+to page capacity). `upsert(key, values, metadata=None)` and `delete(key)` use
+integer source IDs and optional text. `unit(values, dimension)` rejects
+nonfinite, zero or mismatched vectors. Store normalized little-endian float32,
+renormalize on read. `records()` yields ID/vector pairs. `search(query, k,
+sql=None, params=None)` optionally takes a parameterized SELECT of eligible
+IDs. `topk(records, query, k)` uses a bounded heap ordered by descending dot
+product then ascending ID. `Cluster.nearest(query, k)` merges each shard's
+`Node.nearest(shard, query, k)` over small JSON payloads containing a vector
+field of the query dimension. It includes the quorum check and pipe calls.
+
+### Approximate search and hybrid filters
+
+`VectorStore.build(lists=12)` builds an in-memory `vector.ivf.IVF(records,
+lists=12, iterations=5)`. Spherical k-means starts from seeded samples and
+alternates nearest-centroid assignment and unit-length mean updates.
+`index.centers` and `index.buckets` contain centroids and full-precision
+decoded posting lists. `search(query, k, probes, eligible)` chooses the
+nearest lists, filters by eligible ID set and reranks candidates exactly.
+On VectorStore, omit `probes` for exact search or pass a positive number of
+lists. Sparse filters expand the probe count until k candidates or exhaustion. After restart or a
+committed SQL mutation the next approximate lookup rebuilds from the native
+rows. Private transactions use exact search. Change the source and its
+embedding in the same transaction via upsert/delete. Arbitrary writes to the
+backing tables bypass this application contract.
+
+A transaction's `base` references a `Generation(creator, born, ended=None)`.
+Its `visible(timestamp)` test uses a half-open lifetime. The manager's
+`committed` generation closes at the next writer's publication. Physical
+rows in a retained snapshot inherit that lifetime, even when a newer store
+has reused their slots. Generation counters are process-local because no
+snapshot can outlive restart. WAL transaction identifiers persist.

@@ -1,0 +1,398 @@
+{
+  "environment": {
+    "python": "3.12.14",
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "cpu_count": 3,
+    "coredb": "0.3.0"
+  },
+  "config": {
+    "products": 64,
+    "units": 2,
+    "repeats": 5,
+    "warmup": 1
+  },
+  "results": {
+    "after_wal": {
+      "samples": [
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157682,
+          "orders": 0,
+          "items": 0,
+          "stock": [
+            100,
+            0
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.01990407499988578,
+          "records": 2,
+          "dirty": 14,
+          "redo_start": 155390,
+          "redone": 13,
+          "undone": 13,
+          "duration": 0.013442061999967336
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157675,
+          "orders": 0,
+          "items": 0,
+          "stock": [
+            100,
+            0
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.03323544599993511,
+          "records": 2,
+          "dirty": 14,
+          "redo_start": 155383,
+          "redone": 13,
+          "undone": 13,
+          "duration": 0.022645158000159427
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157682,
+          "orders": 0,
+          "items": 0,
+          "stock": [
+            100,
+            0
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.01655902400011655,
+          "records": 2,
+          "dirty": 14,
+          "redo_start": 155388,
+          "redone": 13,
+          "undone": 13,
+          "duration": 0.008450733000017863
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157692,
+          "orders": 0,
+          "items": 0,
+          "stock": [
+            100,
+            0
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.027287934000014502,
+          "records": 2,
+          "dirty": 14,
+          "redo_start": 155398,
+          "redone": 13,
+          "undone": 13,
+          "duration": 0.017690742000013415
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157683,
+          "orders": 0,
+          "items": 0,
+          "stock": [
+            100,
+            0
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.027891783000086434,
+          "records": 2,
+          "dirty": 14,
+          "redo_start": 155391,
+          "redone": 13,
+          "undone": 13,
+          "duration": 0.01048977699997522
+        }
+      ],
+      "replay": {
+        "samples_ms": [
+          13.442061999967336,
+          22.645158000159427,
+          8.450733000017863,
+          17.690742000013415,
+          10.48977699997522
+        ],
+        "mean_ms": 14.543694400026652,
+        "stdev_ms": 5.105088440255585,
+        "p50_ms": 13.442061999967336,
+        "p95_ms": 22.645158000159427,
+        "ops_s": 68.75832044423097
+      },
+      "restart": {
+        "samples_ms": [
+          19.90407499988578,
+          33.23544599993511,
+          16.55902400011655,
+          27.287934000014502,
+          27.891783000086434
+        ],
+        "mean_ms": 24.975652400007675,
+        "stdev_ms": 5.977209802828223,
+        "p50_ms": 27.287934000014502,
+        "p95_ms": 33.23544599993511,
+        "ops_s": 40.038994136533255
+      }
+    },
+    "before_commit": {
+      "samples": [
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157680,
+          "orders": 0,
+          "items": 0,
+          "stock": [
+            100,
+            0
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.014719672999945033,
+          "records": 2,
+          "dirty": 14,
+          "redo_start": 155388,
+          "redone": 0,
+          "undone": 13,
+          "duration": 0.0077002809998703015
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157683,
+          "orders": 0,
+          "items": 0,
+          "stock": [
+            100,
+            0
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.015830458999971597,
+          "records": 2,
+          "dirty": 14,
+          "redo_start": 155388,
+          "redone": 0,
+          "undone": 13,
+          "duration": 0.00925203299993882
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157684,
+          "orders": 0,
+          "items": 0,
+          "stock": [
+            100,
+            0
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.01096271100004742,
+          "records": 2,
+          "dirty": 14,
+          "redo_start": 155391,
+          "redone": 0,
+          "undone": 13,
+          "duration": 0.0060922600000594684
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157678,
+          "orders": 0,
+          "items": 0,
+          "stock": [
+            100,
+            0
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.010105413000019325,
+          "records": 2,
+          "dirty": 14,
+          "redo_start": 155386,
+          "redone": 0,
+          "undone": 13,
+          "duration": 0.007618098999955691
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157683,
+          "orders": 0,
+          "items": 0,
+          "stock": [
+            100,
+            0
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.00780318600004648,
+          "records": 2,
+          "dirty": 14,
+          "redo_start": 155394,
+          "redone": 0,
+          "undone": 13,
+          "duration": 0.00489976500011835
+        }
+      ],
+      "replay": {
+        "samples_ms": [
+          7.7002809998703015,
+          9.25203299993882,
+          6.092260000059468,
+          7.618098999955691,
+          4.89976500011835
+        ],
+        "mean_ms": 7.112487599988526,
+        "stdev_ms": 1.491026770169002,
+        "p50_ms": 7.618098999955691,
+        "p95_ms": 9.25203299993882,
+        "ops_s": 140.5977846627969
+      },
+      "restart": {
+        "samples_ms": [
+          14.719672999945033,
+          15.830458999971597,
+          10.96271100004742,
+          10.105413000019325,
+          7.80318600004648
+        ],
+        "mean_ms": 11.884288400005971,
+        "stdev_ms": 2.975929018822586,
+        "p50_ms": 10.96271100004742,
+        "p95_ms": 15.830458999971597,
+        "ops_s": 84.14470991797015
+      }
+    },
+    "after_commit": {
+      "samples": [
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157786,
+          "orders": 1,
+          "items": 1,
+          "stock": [
+            98,
+            2
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.006095019999975193,
+          "records": 3,
+          "dirty": 14,
+          "redo_start": 155394,
+          "redone": 0,
+          "undone": 0,
+          "duration": 0.0030870020000293152
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157777,
+          "orders": 1,
+          "items": 1,
+          "stock": [
+            98,
+            2
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.006119782000041596,
+          "records": 3,
+          "dirty": 14,
+          "redo_start": 155384,
+          "redone": 0,
+          "undone": 0,
+          "duration": 0.0034141390001423133
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157783,
+          "orders": 1,
+          "items": 1,
+          "stock": [
+            98,
+            2
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.006102596000118865,
+          "records": 3,
+          "dirty": 14,
+          "redo_start": 155390,
+          "redone": 0,
+          "undone": 0,
+          "duration": 0.003482581999833201
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157779,
+          "orders": 1,
+          "items": 1,
+          "stock": [
+            98,
+            2
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.007880422999960501,
+          "records": 3,
+          "dirty": 14,
+          "redo_start": 155389,
+          "redone": 0,
+          "undone": 0,
+          "duration": 0.005050203000109832
+        },
+        {
+          "db_bytes": 491520,
+          "wal_bytes": 157787,
+          "orders": 1,
+          "items": 1,
+          "stock": [
+            98,
+            2
+          ],
+          "exit_code": 72,
+          "correct": true,
+          "open_seconds": 0.006933942000159732,
+          "records": 3,
+          "dirty": 14,
+          "redo_start": 155394,
+          "redone": 0,
+          "undone": 0,
+          "duration": 0.0032793210000363615
+        }
+      ],
+      "replay": {
+        "samples_ms": [
+          3.0870020000293152,
+          3.4141390001423133,
+          3.482581999833201,
+          5.050203000109832,
+          3.2793210000363615
+        ],
+        "mean_ms": 3.6626494000302046,
+        "stdev_ms": 0.7067951997473817,
+        "p50_ms": 3.4141390001423133,
+        "p95_ms": 5.050203000109832,
+        "ops_s": 273.0264054189171
+      },
+      "restart": {
+        "samples_ms": [
+          6.095019999975193,
+          6.119782000041596,
+          6.102596000118865,
+          7.880422999960501,
+          6.933942000159732
+        ],
+        "mean_ms": 6.626352600051177,
+        "stdev_ms": 0.7043511748635196,
+        "p50_ms": 6.119782000041596,
+        "p95_ms": 7.880422999960501,
+        "ops_s": 150.91258500072524
+      }
+    }
+  }
+}

@@ -1,0 +1,314 @@
+{
+  "environment": {
+    "python": "3.12.14",
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "cpu_count": 3,
+    "coredb": "0.3.0"
+  },
+  "config": {
+    "pages": 2000,
+    "accesses": 60000,
+    "frames": 200,
+    "seed": 42,
+    "lru_k": 2
+  },
+  "by_workload": {
+    "sequential_loop": {
+      "lru": {
+        "hit_ratio": 0.0,
+        "misses": 60000,
+        "evictions": 59800,
+        "disk_reads": 60000,
+        "disk_writes": 0,
+        "seconds": 0.301
+      },
+      "clock": {
+        "hit_ratio": 0.0,
+        "misses": 60000,
+        "evictions": 59800,
+        "disk_reads": 60000,
+        "disk_writes": 0,
+        "seconds": 0.282
+      },
+      "lru-k": {
+        "hit_ratio": 0.0,
+        "misses": 60000,
+        "evictions": 59800,
+        "disk_reads": 60000,
+        "disk_writes": 0,
+        "seconds": 0.465
+      },
+      "2q": {
+        "hit_ratio": 0.0,
+        "misses": 60000,
+        "evictions": 59800,
+        "disk_reads": 60000,
+        "disk_writes": 0,
+        "seconds": 0.329
+      },
+      "2q-kout100": {
+        "hit_ratio": 0.0,
+        "misses": 60000,
+        "evictions": 59800,
+        "disk_reads": 60000,
+        "disk_writes": 0,
+        "seconds": 0.305
+      }
+    },
+    "uniform_random": {
+      "lru": {
+        "hit_ratio": 0.0982,
+        "misses": 54108,
+        "evictions": 53908,
+        "disk_reads": 54108,
+        "disk_writes": 0,
+        "seconds": 0.303
+      },
+      "clock": {
+        "hit_ratio": 0.0982,
+        "misses": 54111,
+        "evictions": 53911,
+        "disk_reads": 54111,
+        "disk_writes": 0,
+        "seconds": 0.316
+      },
+      "lru-k": {
+        "hit_ratio": 0.0995,
+        "misses": 54030,
+        "evictions": 53830,
+        "disk_reads": 54030,
+        "disk_writes": 0,
+        "seconds": 0.504
+      },
+      "2q": {
+        "hit_ratio": 0.1004,
+        "misses": 53976,
+        "evictions": 53776,
+        "disk_reads": 53976,
+        "disk_writes": 0,
+        "seconds": 0.407
+      },
+      "2q-kout100": {
+        "hit_ratio": 0.1017,
+        "misses": 53898,
+        "evictions": 53698,
+        "disk_reads": 53898,
+        "disk_writes": 0,
+        "seconds": 0.488
+      }
+    },
+    "zipfian": {
+      "lru": {
+        "hit_ratio": 0.6116,
+        "misses": 23303,
+        "evictions": 23103,
+        "disk_reads": 23303,
+        "disk_writes": 0,
+        "seconds": 0.204
+      },
+      "clock": {
+        "hit_ratio": 0.5993,
+        "misses": 24040,
+        "evictions": 23840,
+        "disk_reads": 24040,
+        "disk_writes": 0,
+        "seconds": 0.209
+      },
+      "lru-k": {
+        "hit_ratio": 0.6746,
+        "misses": 19526,
+        "evictions": 19326,
+        "disk_reads": 19526,
+        "disk_writes": 0,
+        "seconds": 0.329
+      },
+      "2q": {
+        "hit_ratio": 0.6657,
+        "misses": 20056,
+        "evictions": 19856,
+        "disk_reads": 20056,
+        "disk_writes": 0,
+        "seconds": 0.223
+      },
+      "2q-kout100": {
+        "hit_ratio": 0.6553,
+        "misses": 20681,
+        "evictions": 20481,
+        "disk_reads": 20681,
+        "disk_writes": 0,
+        "seconds": 0.225
+      }
+    },
+    "hotspot_90_10": {
+      "lru": {
+        "hit_ratio": 0.7537,
+        "misses": 14776,
+        "evictions": 14576,
+        "disk_reads": 14776,
+        "disk_writes": 0,
+        "seconds": 0.18
+      },
+      "clock": {
+        "hit_ratio": 0.7261,
+        "misses": 16431,
+        "evictions": 16231,
+        "disk_reads": 16431,
+        "disk_writes": 0,
+        "seconds": 0.192
+      },
+      "lru-k": {
+        "hit_ratio": 0.8871,
+        "misses": 6772,
+        "evictions": 6572,
+        "disk_reads": 6772,
+        "disk_writes": 0,
+        "seconds": 0.234
+      },
+      "2q": {
+        "hit_ratio": 0.7717,
+        "misses": 13699,
+        "evictions": 13499,
+        "disk_reads": 13699,
+        "disk_writes": 0,
+        "seconds": 0.161
+      },
+      "2q-kout100": {
+        "hit_ratio": 0.7663,
+        "misses": 14019,
+        "evictions": 13819,
+        "disk_reads": 14019,
+        "disk_writes": 0,
+        "seconds": 0.177
+      }
+    },
+    "scan_pollution": {
+      "lru": {
+        "hit_ratio": 0.6475,
+        "misses": 21150,
+        "evictions": 20950,
+        "disk_reads": 21150,
+        "disk_writes": 0,
+        "seconds": 0.195
+      },
+      "clock": {
+        "hit_ratio": 0.6475,
+        "misses": 21150,
+        "evictions": 20950,
+        "disk_reads": 21150,
+        "disk_writes": 0,
+        "seconds": 0.18
+      },
+      "lru-k": {
+        "hit_ratio": 0.7175,
+        "misses": 16950,
+        "evictions": 16750,
+        "disk_reads": 16950,
+        "disk_writes": 0,
+        "seconds": 0.287
+      },
+      "2q": {
+        "hit_ratio": 0.6475,
+        "misses": 21150,
+        "evictions": 20950,
+        "disk_reads": 21150,
+        "disk_writes": 0,
+        "seconds": 0.267
+      },
+      "2q-kout100": {
+        "hit_ratio": 0.6475,
+        "misses": 21150,
+        "evictions": 20950,
+        "disk_reads": 21150,
+        "disk_writes": 0,
+        "seconds": 0.193
+      }
+    },
+    "zipfian_30pct_writes": {
+      "lru": {
+        "hit_ratio": 0.6133,
+        "misses": 23199,
+        "evictions": 22999,
+        "disk_reads": 23199,
+        "disk_writes": 8356,
+        "seconds": 0.225
+      },
+      "clock": {
+        "hit_ratio": 0.601,
+        "misses": 23939,
+        "evictions": 23739,
+        "disk_reads": 23939,
+        "disk_writes": 8817,
+        "seconds": 0.219
+      },
+      "lru-k": {
+        "hit_ratio": 0.6748,
+        "misses": 19509,
+        "evictions": 19309,
+        "disk_reads": 19509,
+        "disk_writes": 6562,
+        "seconds": 0.392
+      },
+      "2q": {
+        "hit_ratio": 0.6666,
+        "misses": 20001,
+        "evictions": 19801,
+        "disk_reads": 20001,
+        "disk_writes": 6618,
+        "seconds": 0.247
+      },
+      "2q-kout100": {
+        "hit_ratio": 0.6549,
+        "misses": 20707,
+        "evictions": 20507,
+        "disk_reads": 20707,
+        "disk_writes": 7077,
+        "seconds": 0.227
+      }
+    }
+  },
+  "by_buffer_size": {
+    "50": {
+      "lru": 0.4023,
+      "clock": 0.3871,
+      "lru-k": 0.5016,
+      "2q": 0.4948,
+      "2q-kout100": 0.4832
+    },
+    "100": {
+      "lru": 0.5056,
+      "clock": 0.4915,
+      "lru-k": 0.5865,
+      "2q": 0.5802,
+      "2q-kout100": 0.5693
+    },
+    "200": {
+      "lru": 0.6116,
+      "clock": 0.5993,
+      "lru-k": 0.6746,
+      "2q": 0.6657,
+      "2q-kout100": 0.6553
+    },
+    "400": {
+      "lru": 0.7221,
+      "clock": 0.7125,
+      "lru-k": 0.7627,
+      "2q": 0.7527,
+      "2q-kout100": 0.7404
+    },
+    "800": {
+      "lru": 0.8365,
+      "clock": 0.8296,
+      "lru-k": 0.8539,
+      "2q": 0.8381,
+      "2q-kout100": 0.8324
+    },
+    "1600": {
+      "lru": 0.9451,
+      "clock": 0.9436,
+      "lru-k": 0.9469,
+      "2q": 0.9365,
+      "2q-kout100": 0.9365
+    }
+  }
+}

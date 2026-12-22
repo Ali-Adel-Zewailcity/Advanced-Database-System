@@ -1,0 +1,649 @@
+{
+  "customers": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "name": {
+      "type": "VARCHAR(150)",
+      "nullable": false,
+      "default": "—",
+      "keys": []
+    },
+    "email": {
+      "type": "VARCHAR(255)",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "phone": {
+      "type": "VARCHAR(20)",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "address": {
+      "type": "TEXT",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "credit_limit": {
+      "type": "DECIMAL(14,2)",
+      "nullable": false,
+      "default": "0.00",
+      "keys": []
+    },
+    "notes": {
+      "type": "TEXT",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "is_active": {
+      "type": "BOOLEAN",
+      "nullable": false,
+      "default": "TRUE",
+      "keys": []
+    },
+    "created_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    },
+    "updated_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    }
+  },
+  "sales_orders": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "customer_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "FK",
+        "IDX"
+      ],
+      "parent": "customers",
+      "on_delete": "RESTRICT"
+    },
+    "status": {
+      "type": "VARCHAR(20)",
+      "nullable": false,
+      "default": "'draft'",
+      "keys": []
+    },
+    "total_amount": {
+      "type": "DECIMAL(14,2)",
+      "nullable": false,
+      "default": "0.00",
+      "keys": []
+    },
+    "notes": {
+      "type": "TEXT",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "confirmed_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "shipped_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "delivered_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "cancelled_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "created_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    },
+    "updated_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    }
+  },
+  "sales_order_items": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "order_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "FK",
+        "IDX"
+      ],
+      "parent": "sales_orders",
+      "on_delete": "CASCADE"
+    },
+    "product_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "FK"
+      ],
+      "parent": "products",
+      "on_delete": "RESTRICT"
+    },
+    "quantity": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": []
+    },
+    "unit_price": {
+      "type": "DECIMAL(12,2)",
+      "nullable": false,
+      "default": "—",
+      "keys": []
+    }
+  },
+  "returns": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "order_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "FK",
+        "IDX"
+      ],
+      "parent": "sales_orders",
+      "on_delete": "RESTRICT"
+    },
+    "reason": {
+      "type": "TEXT",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "status": {
+      "type": "VARCHAR(15)",
+      "nullable": false,
+      "default": "'pending'",
+      "keys": []
+    },
+    "refund_amount": {
+      "type": "DECIMAL(14,2)",
+      "nullable": false,
+      "default": "0.00",
+      "keys": []
+    },
+    "created_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    },
+    "resolved_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    }
+  },
+  "return_items": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "return_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "FK",
+        "IDX"
+      ],
+      "parent": "returns",
+      "on_delete": "CASCADE"
+    },
+    "product_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "FK"
+      ],
+      "parent": "products",
+      "on_delete": "RESTRICT"
+    },
+    "quantity": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": []
+    }
+  },
+  "product_categories": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "name": {
+      "type": "VARCHAR(100)",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "UQ"
+      ]
+    },
+    "description": {
+      "type": "TEXT",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "created_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    }
+  },
+  "products": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "category_id": {
+      "type": "INTEGER",
+      "nullable": true,
+      "default": "NULL",
+      "keys": [
+        "FK",
+        "IDX"
+      ],
+      "parent": "product_categories",
+      "on_delete": "SET NULL"
+    },
+    "sku": {
+      "type": "VARCHAR(50)",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "UQ"
+      ]
+    },
+    "name": {
+      "type": "VARCHAR(200)",
+      "nullable": false,
+      "default": "—",
+      "keys": []
+    },
+    "description": {
+      "type": "TEXT",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "unit_price": {
+      "type": "DECIMAL(12,2)",
+      "nullable": false,
+      "default": "—",
+      "keys": []
+    },
+    "cost_price": {
+      "type": "DECIMAL(12,2)",
+      "nullable": false,
+      "default": "—",
+      "keys": []
+    },
+    "image_url": {
+      "type": "VARCHAR(500)",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "is_active": {
+      "type": "BOOLEAN",
+      "nullable": false,
+      "default": "TRUE",
+      "keys": []
+    },
+    "created_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    },
+    "updated_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    }
+  },
+  "inventory_stock": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "product_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "FK",
+        "UQ",
+        "IDX"
+      ],
+      "parent": "products",
+      "on_delete": "CASCADE"
+    },
+    "quantity_available": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "0",
+      "keys": []
+    },
+    "quantity_reserved": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "0",
+      "keys": []
+    },
+    "reorder_threshold": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "0",
+      "keys": []
+    },
+    "updated_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    }
+  },
+  "suppliers": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "name": {
+      "type": "VARCHAR(150)",
+      "nullable": false,
+      "default": "—",
+      "keys": []
+    },
+    "contact_name": {
+      "type": "VARCHAR(100)",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "email": {
+      "type": "VARCHAR(255)",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "phone": {
+      "type": "VARCHAR(20)",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "address": {
+      "type": "TEXT",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "payment_terms": {
+      "type": "VARCHAR(100)",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "is_active": {
+      "type": "BOOLEAN",
+      "nullable": false,
+      "default": "TRUE",
+      "keys": []
+    },
+    "created_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    },
+    "updated_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    }
+  },
+  "supplier_products": {
+    "supplier_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "PK",
+        "FK"
+      ],
+      "parent": "suppliers",
+      "on_delete": "CASCADE"
+    },
+    "product_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "PK",
+        "FK"
+      ],
+      "parent": "products",
+      "on_delete": "CASCADE"
+    },
+    "supplier_sku": {
+      "type": "VARCHAR(50)",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "supplier_price": {
+      "type": "DECIMAL(12,2)",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "lead_time_days": {
+      "type": "INTEGER",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "is_preferred": {
+      "type": "BOOLEAN",
+      "nullable": false,
+      "default": "FALSE",
+      "keys": []
+    }
+  },
+  "purchase_orders": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "supplier_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "FK",
+        "IDX"
+      ],
+      "parent": "suppliers",
+      "on_delete": "RESTRICT"
+    },
+    "status": {
+      "type": "VARCHAR(25)",
+      "nullable": false,
+      "default": "'draft'",
+      "keys": []
+    },
+    "total_amount": {
+      "type": "DECIMAL(14,2)",
+      "nullable": false,
+      "default": "0.00",
+      "keys": []
+    },
+    "notes": {
+      "type": "TEXT",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "ordered_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "received_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": true,
+      "default": "NULL",
+      "keys": []
+    },
+    "created_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    },
+    "updated_at": {
+      "type": "TIMESTAMPTZ",
+      "nullable": false,
+      "default": "CURRENT_TS",
+      "keys": []
+    }
+  },
+  "purchase_order_items": {
+    "id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "AUTO_INC",
+      "keys": [
+        "PK"
+      ]
+    },
+    "order_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "FK",
+        "IDX"
+      ],
+      "parent": "purchase_orders",
+      "on_delete": "CASCADE"
+    },
+    "product_id": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": [
+        "FK"
+      ],
+      "parent": "products",
+      "on_delete": "RESTRICT"
+    },
+    "quantity_ordered": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "—",
+      "keys": []
+    },
+    "quantity_received": {
+      "type": "INTEGER",
+      "nullable": false,
+      "default": "0",
+      "keys": []
+    },
+    "unit_cost": {
+      "type": "DECIMAL(12,2)",
+      "nullable": false,
+      "default": "—",
+      "keys": []
+    }
+  }
+}

@@ -98,3 +98,19 @@ class ParameterError(QueryError):
 
 class ConstraintError(SchemaError):
     """Primary-key or foreign-key constraint violation."""
+
+
+class TransactionError(DBError):
+    """Invalid transaction state or isolation level."""
+
+
+class SerializationError(TransactionError):
+    """Retry this transaction on a fresh snapshot."""
+
+
+class DeadlockError(TransactionError):
+    """A lock request closed a wait-for cycle."""
+
+
+class LockTimeoutError(TransactionError):
+    """A lock could not be acquired before the deadline."""
