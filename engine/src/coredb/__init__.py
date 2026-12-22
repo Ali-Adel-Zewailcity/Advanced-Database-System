@@ -12,7 +12,7 @@ from .index import (
     LSMTreeIndex,
     WorkloadProfile,
 )
-from .query import QueryEngine, QueryResult
+from .query import ORM, QueryEngine, QueryResult
 from .storage import DiskManager
 from .storage import ObjectStore, AuthenticatedStreamHook
 from .transaction import (
@@ -28,6 +28,6 @@ __version__ = "0.1.0"
 __all__ = ["Database", "Config", "auto_buffer_frames", "Column", "DataType", "Schema",
            "BufferPool", "DiskManager", "available_policies", "BPlusTreeIndex",
            "LSMTreeIndex", "IndexManager", "WorkloadProfile", "QueryEngine",
-           "QueryResult", "ObjectStore", "AuthenticatedStreamHook", "LockManager",
+           "QueryResult", "ORM", "ObjectStore", "AuthenticatedStreamHook", "LockManager",
            "Transaction", "TransactionManager", "TransactionState", "WaitForGraph",
            "VersionedTable", "ConstraintTable", "IndexedTable", "__version__"]

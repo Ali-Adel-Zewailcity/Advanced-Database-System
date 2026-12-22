@@ -73,8 +73,19 @@ class TransactionManager:
         txn.last_lsn = lsn
         return lsn
 
-    def begin(self, isolation: str = "read committed") -> Transaction:
+    def begin(
+        self,
+        isolation: str = "read committed",
+        session: bool = False,
+    ) -> Transaction:
         with self._lock:
+            if (
+                session
+                and getattr(self._local, "transaction", None) is not None
+            ):
+                raise TransactionStateError(
+                    "a transaction is already active on this thread"
+                )
             isolation = self._normalize_isolation(isolation)
             txn = Transaction(
                 id=self._next_txn_id,

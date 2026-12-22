@@ -57,7 +57,13 @@ class Database:
             if self.transaction_manager is not None
             else None
         )
-        self.query = QueryEngine({}, self.indexes)
+        self.query = QueryEngine(
+            {},
+            self.indexes,
+            transaction_manager=self.transaction_manager,
+        )
+        from ..query.orm import ORM
+        self.orm = ORM(self)
         if self.disk.root_page_id == INVALID_PAGE_ID:
             self.disk.set_root_page(CatalogStore.init_root(self.pool))
         self._catalog = CatalogStore(self.pool, self.disk.root_page_id)
@@ -196,6 +202,8 @@ class Database:
         txn: Optional[Transaction] = None,
     ):
         """Execute SQL-like statements through the shared M1 storage tables."""
+        cleaned = sql.strip().rstrip(";").strip()
+        head = cleaned.split(None, 1)[0].upper() if cleaned else ""
         active = txn or self._current_transaction()
         modifying = sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
         own = active is None and modifying
@@ -229,7 +237,11 @@ class Database:
                 self.commit(active)
             return result
         except BaseException:
-            if active is not None and active.state.value == "ACTIVE":
+            if (
+                head != "BEGIN"
+                and active is not None
+                and active.state.value == "ACTIVE"
+            ):
                 self.abort(active)
             raise
         finally:

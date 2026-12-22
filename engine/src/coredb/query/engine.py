@@ -19,7 +19,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from ..errors import CatalogError, QueryError, RecordNotFoundError
+from ..errors import (
+    CatalogError,
+    QueryError,
+    RecordNotFoundError,
+    TransactionError,
+)
 from ..index.base import RID
 from ..index.index_manager import IndexManager
 
@@ -61,9 +66,15 @@ class QueryResult:
 class QueryEngine:
     """Executes SQL-like queries using IndexManager + NSM storage tables."""
 
-    def __init__(self, tables: Dict[str, Any], index_manager: IndexManager):
+    def __init__(
+        self,
+        tables: Dict[str, Any],
+        index_manager: IndexManager,
+        transaction_manager=None,
+    ):
         self.tables = tables
         self.index_manager = index_manager
+        self.transaction_manager = transaction_manager
 
     def register_table(self, table: Any) -> None:
         self.tables[table.schema.name] = table
@@ -168,7 +179,13 @@ class QueryEngine:
             raise QueryError("empty query")
 
         head = cleaned.split(None, 1)[0].upper()
-        if head == "SELECT":
+        if head == "BEGIN":
+            res = self._exec_begin(cleaned, txn=txn)
+        elif head == "COMMIT":
+            res = self._exec_commit(cleaned, txn=txn)
+        elif head == "ROLLBACK":
+            res = self._exec_rollback(cleaned, txn=txn)
+        elif head == "SELECT":
             res = self._exec_select(
                 cleaned,
                 force_full_scan=force_full_scan,
@@ -193,6 +210,65 @@ class QueryEngine:
 
         res.elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return res
+
+    def _transaction_control_result(self, plan: str) -> QueryResult:
+        return QueryResult(
+            columns=[],
+            rows=[],
+            plan=plan,
+            affected_rows=0,
+        )
+
+    def _exec_begin(self, sql: str, txn=None) -> QueryResult:
+        if not re.fullmatch(
+            r"BEGIN(?:\s+(?:TRANSACTION|WORK))?",
+            sql,
+            flags=re.IGNORECASE,
+        ):
+            raise QueryError(f"invalid BEGIN syntax: {sql!r}")
+        if self.transaction_manager is None:
+            raise TransactionError("transactions are disabled")
+        if (
+            txn is not None
+            and txn is not self.transaction_manager.current
+        ):
+            raise TransactionError("BEGIN cannot use an explicit transaction")
+        self.transaction_manager.begin(session=True)
+        return self._transaction_control_result("begin")
+
+    def _transaction_target(self, txn):
+        target = txn or (
+            self.transaction_manager.current
+            if self.transaction_manager is not None
+            else None
+        )
+        if target is None:
+            raise TransactionError("no active transaction")
+        return target
+
+    def _exec_commit(self, sql: str, txn=None) -> QueryResult:
+        if not re.fullmatch(
+            r"COMMIT(?:\s+(?:TRANSACTION|WORK))?",
+            sql,
+            flags=re.IGNORECASE,
+        ):
+            raise QueryError(f"invalid COMMIT syntax: {sql!r}")
+        if self.transaction_manager is None:
+            raise TransactionError("transactions are disabled")
+        self.transaction_manager.commit(self._transaction_target(txn))
+        return self._transaction_control_result("commit")
+
+    def _exec_rollback(self, sql: str, txn=None) -> QueryResult:
+        if not re.fullmatch(
+            r"ROLLBACK(?:\s+(?:TRANSACTION|WORK))?",
+            sql,
+            flags=re.IGNORECASE,
+        ):
+            raise QueryError(f"invalid ROLLBACK syntax: {sql!r}")
+        if self.transaction_manager is None:
+            raise TransactionError("transactions are disabled")
+        self.transaction_manager.abort(self._transaction_target(txn))
+        return self._transaction_control_result("rollback")
 
     # ---- Value & Predicate Parsing ----------------------------------------
 

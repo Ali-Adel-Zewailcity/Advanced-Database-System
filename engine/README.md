@@ -95,6 +95,7 @@ The public facade. Exports `Database`.
 | `pool` | BufferPool | The buffer pool all tables read and write through. |
 | `indexes` | IndexManager | Shared M2 index manager using the M1 buffer pool. |
 | `query` | QueryEngine | SQL-like query facade registered with the open tables. |
+| `orm` | ORM | Transaction-aware SQL facade delegating to `Database.execute`. |
 | `transaction_manager` | Optional[TransactionManager] | Transaction lifecycle manager when `Config.transactions=True`. |
 | `lock_manager` | Optional[LockManager] | Shared lock manager when transactions are enabled. |
 | `wal` | Optional[WAL] | Database WAL at `<db path>.wal` when transactions are enabled. |
@@ -118,6 +119,10 @@ The public facade. Exports `Database`.
 | `reset_stats` | none | None | Zeroes the pool and disk counters. |
 | `checkpoint` | none | None | Persists table metadata, writes every dirty page and syncs the file. |
 | `close` | none | None | Checkpoints and closes the file; safe to call twice. |
+
+SQL lifecycle statements `BEGIN`, `COMMIT`, and `ROLLBACK` are recognized only when
+they are the first token. Table and column names may still use those words.
+The session transaction is thread-local.
 
 When transactions are enabled, new NSM tables without object columns are versioned.
 DSM tables and tables containing `Column.object_column=True` remain autocommit-only;
@@ -180,12 +185,31 @@ primary/unique checks and optional foreign-key RESTRICT checks.
 
 **Class `QueryEngine`**: SQL-like query facade.
 
+`QueryEngine(tables: Dict[str, Any], index_manager: IndexManager, transaction_manager: Optional[TransactionManager] = None)`.
+
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `execute` | `sql: str`, `force_full_scan: bool = False`, `txn: Optional[Transaction] = None` | QueryResult | Executes a statement in an explicit transaction when provided. |
 | `insert_row` | `table_name: str`, `row: Sequence`, `txn: Optional[Transaction] = None` | RID | Coordinated insert and index maintenance. |
 | `update_row` | `table_name: str`, `rid`, `new_row: Sequence`, `txn=None`, `re_evaluate=None`, `predicate=None` | Optional[RID] | Coordinated update; versioned tables re-evaluate and recheck after locking. |
 | `delete_row` | `table_name: str`, `rid`, `txn=None`, `predicate=None` | bool | Coordinated delete with optional predicate recheck. |
+
+`BEGIN`, `COMMIT`, and `ROLLBACK` are handled at the start of `execute`.
+`BEGIN` rejects an active session transaction; `COMMIT` and `ROLLBACK` require one.
+
+#### Module `coredb.query.orm`
+
+**Class `ORM`**: transaction-aware SQL facade.
+
+`ORM(database)`.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `execute` | `sql: str`, `force_full_scan: bool = False`, `txn: Optional[Transaction] = None` | QueryResult | Executes SQL with an explicit transaction when provided. |
+| `begin` | `isolation: str = "read committed"` | Transaction | Begins a session transaction. |
+| `commit` | `txn: Transaction` | None | Commits a transaction. |
+| `abort` | `txn: Transaction` | None | Aborts a transaction. |
+| `transaction` | `isolation: str = "read committed"` | context manager | Transaction context manager. |
 
 ---
 
@@ -276,7 +300,7 @@ Transaction lifecycle and lock management.
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `begin` | `isolation: str = "read committed"` | Transaction | Creates an active transaction and appends `BEGIN`. |
+| `begin` | `isolation: str = "read committed"`, `session: bool = False` | Transaction | Creates an active transaction and appends `BEGIN`; session mode rejects an active thread-local transaction. |
 | `record_write` | `txn: Transaction`, `record: Mapping`, `undo: bool = True` | int | Appends a write record and adds its LSN to the transaction write set unless `undo=False`. |
 | `commit` | `txn: Transaction` | None | Appends and flushes `COMMIT`, marks the transaction committed, releases locks, and appends `END`. |
 | `abort` | `txn: Transaction` | None | Writes CLRs for the write set, appends `ABORT` and `END`, flushes, and releases locks. |
