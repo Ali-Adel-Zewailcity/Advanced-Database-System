@@ -61,3 +61,23 @@ class CryptoError(DBError):
 
 class QueryError(DBError):
     """Invalid SQL-like query syntax or execution error."""
+
+
+class TransactionError(DBError):
+    """Transaction or recovery operation failure."""
+
+
+class TransactionStateError(TransactionError):
+    """Invalid transaction state transition."""
+
+
+class DeadlockError(TransactionError):
+    """A transaction was selected as a deadlock victim."""
+
+
+class SerializationError(TransactionError):
+    """A transaction conflicts with a serialization constraint."""
+
+
+class LockTimeoutError(TransactionError):
+    """A transaction lock request timed out."""

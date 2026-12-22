@@ -48,6 +48,7 @@ Settings for page size, buffer pool, replacement policy and storage model.
 | `policy_options` | Dict[str, Any] | `{}` | Extra constructor arguments of the policy, e.g. `{"k": 2}`. |
 | `default_layout` | str | `"nsm"` | Layout used by `create_table` when none is given: `"nsm"` or `"dsm"`. |
 | `fsync` | bool | `False` | Force data to stable storage on `sync`/`close`. |
+| `transactions` | bool | `False` | Opts into transaction-enabled behavior. Existing storage and on-disk formats remain unchanged when disabled. |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
@@ -69,6 +70,11 @@ Exception hierarchy; catch `DBError` for any engine error.
 | `BufferPoolFullError` | `DBError` | Every frame is pinned, so nothing can be evicted. |
 | `SchemaError` | `DBError` | A row or schema violates the table definition. |
 | `CatalogError` | `DBError` | A table or layout name is unknown or duplicated. |
+| `TransactionError` | `DBError` | A transaction or recovery operation failed. |
+| `TransactionStateError` | `TransactionError` | An invalid transaction state transition was requested. |
+| `DeadlockError` | `TransactionError` | A transaction was selected as a deadlock victim. |
+| `SerializationError` | `TransactionError` | A transaction conflicts with a serialization constraint. |
+| `LockTimeoutError` | `TransactionError` | A transaction lock request timed out. |
 
 ---
 
@@ -108,6 +114,55 @@ The public facade. Exports `Database`.
 
 ---
 
+### Sub-package `coredb.recovery`
+
+Recovery primitives. Exports `WAL`, `WalRecord`, `WriteAheadLog`.
+
+#### Module `coredb.recovery.wal`
+
+| Global variable | Type | Description |
+|---|---|---|
+| `WAL_TYPE_CODES` | Dict[str, int] | Numeric codes for WAL record types. |
+| `WAL_TYPES` | Dict[int, str] | Reverse mapping of `WAL_TYPE_CODES`. |
+
+**Class `WalRecord`** (dataclass): one parsed or appendable WAL record.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `type` | str | WAL operation type. |
+| `lsn` | int | Monotonically increasing log sequence number. |
+| `prev_lsn` | int | Previous LSN in the transaction's chain. |
+| `txn_id` | int | Transaction identifier. |
+| `page_id` | int | Protected page identifier. |
+| `slot` | int | Protected slot identifier. |
+| `undo_next_lsn` | int | Next LSN to undo for a CLR chain. |
+| `before` | bytes | Before-image bytes. |
+| `after` | bytes | After-image bytes. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `get` | `key: str`, `default=None` | Any | Attribute value or `default`. |
+| `to_dict` | none | dict | Record fields as a dictionary. |
+
+**Class `WAL`**: append-only, checksummed binary log. `WAL(path: str)` creates or opens the file and truncates a torn or bad-checksum tail.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `path` | str | WAL file path. |
+| `flushed_lsn` | int | Highest LSN made durable by `flush`. |
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `append` | `record: WalRecord or Mapping` | int | Appends a record and returns its assigned LSN. |
+| `flush` | `upto_lsn: Optional[int] = None` | None | Flushes and fsyncs through `upto_lsn`; all records when omitted. |
+| `read` | `lsn: int` | WalRecord | Returns one record; raises `KeyError` when absent. |
+| `iterate` | `from_lsn: int = 1` | Iterator[WalRecord] | Records in LSN order, inclusive from `from_lsn`. |
+| `close` | none | None | Flushes all records and closes the file. |
+
+`WriteAheadLog` is an alias for `WAL`.
+
+---
+
 ### Sub-package `coredb.storage`
 
 Files, pages and table layouts. Exports `DiskManager`, `IOStats`, `INVALID_PAGE_ID`, `PageType`.
@@ -118,7 +173,7 @@ Files, pages and table layouts. Exports `DiskManager`, `IOStats`, `INVALID_PAGE_
 |---|---|---|
 | `INVALID_PAGE_ID` | int | `0xFFFFFFFF`: the "no page" marker (page ids are unsigned 32-bit). |
 
-**Class `PageType`** (`IntEnum`): page-kind codes `FREE=0`, `NSM_DATA=1`, `CATALOG=2`, `COLUMN_DATA_FIXED=3`, `COLUMN_DATA_VAR=4`. Only `NSM_DATA` is currently written into a page header.
+**Class `PageType`** (`IntEnum`): page-kind codes `FREE=0`, `NSM_DATA=1`, `CATALOG=2`, `COLUMN_DATA_FIXED=3`, `COLUMN_DATA_VAR=4`, `BTREE_INTERNAL=5`, `BTREE_LEAF=6`, `BTREE_META=7`, `NSM_VERSIONED=8`. Existing tables write `NSM_DATA`; versioned tables use `NSM_VERSIONED`.
 
 #### Module `coredb.storage.disk_manager`
 
@@ -144,13 +199,14 @@ Page-granular file I/O. Internal constants: `_HEADER` (file-header struct).
 
 **Class `DiskManager`**: maps logical page ids to file locations through its `PageDirectory`.
 
-`DiskManager(path: str, page_size: int = 4096, fsync: bool = False)` opens or creates the file and validates its header (`CorruptDatabaseError` for a foreign file, `ConfigError` for a page-size mismatch).
+`DiskManager(path: str, page_size: int = 4096, fsync: bool = False, wal=None)` opens or creates the file and validates its header (`CorruptDatabaseError` for a foreign file, `ConfigError` for a page-size mismatch).
 
 | Attribute | Type | Description |
 |---|---|---|
 | `path` | str | Database file path. |
 | `page_size` | int | Bytes per page. |
 | `fsync` | bool | Whether `sync` calls `os.fsync`. |
+| `wal` | Optional[WAL] | Optional WAL used by a buffer pool attached to this manager. |
 | `stats` | IOStats | I/O counters. |
 | `directory` | PageDirectory | Logical-id to location map. |
 | `root_page_id` | int | Page the `Database` uses as catalog root; `INVALID_PAGE_ID` until set. |
@@ -246,6 +302,7 @@ Table storage models. Exports `StorageLayout`, `NSMTable`, `DSMTable`, `LAYOUTS`
 |---|---|---|
 | `data` | bytearray | The page buffer. |
 | `size` | int | Page size in bytes. |
+| `HEADER_SIZE` | int | Class-level header size (`16` for existing NSM pages). |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
@@ -260,6 +317,15 @@ Table storage models. Exports `StorageLayout`, `NSMTable`, `DSMTable`, `LAYOUTS`
 | `update` | `slot: int`, `rec: bytes` | bool | In-page update; `False` if the new record does not fit. |
 | `compact` | none | None | Removes dead bytes; slot numbers are preserved. |
 | `records` | none | Iterator[Tuple[int, bytes]] | Live `(slot, record)` pairs. |
+
+**Class `LoggedSlottedPage(SlottedPage)`**: a 24-byte-header slotted page used only by versioned NSM tables.
+
+| Attribute | Type | Description |
+|---|---|---|
+| `HEADER_SIZE` | int | `24`: header bytes including the durable page-LSN field. |
+| `page_lsn` | int | LSN of the newest logged change reflected by this page. |
+
+`init(data)` formats a page with `PageType.NSM_VERSIONED`; the inherited slot operations preserve `page_lsn`.
 
 ##### Module `coredb.storage.layouts.nsm`
 
@@ -361,6 +427,7 @@ Page caching. Exports `BufferPool`, `Frame`, `PoolStats`, `ReplacementPolicy`, `
 | `page_id` | int | Page held, `INVALID_PAGE_ID` when empty. |
 | `pin_count` | int | Active users; a pinned frame is never evicted. |
 | `dirty` | bool | Modified since it was read or last written. |
+| `rec_lsn` | int | First WAL LSN that dirtied the frame; reset after a write. |
 
 **Class `PoolStats`** (dataclass): buffer-pool counters.
 
@@ -379,7 +446,7 @@ Page caching. Exports `BufferPool`, `Frame`, `PoolStats`, `ReplacementPolicy`, `
 | `reset` | none | None | Zeroes the counters. |
 | `snapshot` | none | Dict[str, float] | Counters plus `requests` and `hit_ratio`. |
 
-**Class `BufferPool`**: fixed number of frames, pin counting, dirty tracking, write-on-evict. `BufferPool(disk: DiskManager, num_frames: int, policy: str = "lru", **policy_options)`.
+**Class `BufferPool`**: fixed number of frames, pin counting, dirty tracking, write-on-evict. `BufferPool(disk: DiskManager, num_frames: int, policy: str = "lru", wal=None, **policy_options)`.
 
 | Attribute | Type | Description |
 |---|---|---|
@@ -389,20 +456,21 @@ Page caching. Exports `BufferPool`, `Frame`, `PoolStats`, `ReplacementPolicy`, `
 | `stats` | PoolStats | Counters. |
 | `policy` | ReplacementPolicy | Active policy instance. |
 | `policy_name` | str | Name it was created with. |
+| `wal` | Optional[WAL] | WAL used for write-ahead flushes on versioned NSM pages. |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `fetch_page` | `page_id: int` | Frame | Pins and returns the page's frame, reading it on a miss and evicting a victim if needed (written back if dirty). `PageNotFoundError`; `BufferPoolFullError` if every frame is pinned. |
 | `new_page` | none | Frame | Allocates a zeroed page; returned pinned and dirty. |
-| `unpin_page` | `page_id: int`, `is_dirty: bool = False` | None | Releases one pin; `is_dirty=True` marks the page modified. |
+| `unpin_page` | `page_id: int`, `is_dirty: bool = False`, `lsn: int = 0` | None | Releases one pin; `is_dirty=True` marks the page modified and `lsn` records the first logged change. |
 | `flush_page` | `page_id: int` | bool | Writes the page if dirty; `False` if not resident. |
 | `flush_all` | none | None | Writes every dirty page. |
 | `checkpoint` | none | None | `flush_all` plus a file sync. |
 | `delete_page` | `page_id: int` | bool | Drops the page without write-back and frees it; `False` if pinned. |
 | `close` | none | None | Same as `checkpoint` (does not close the file). |
 | `set_policy` | `name: str`, `**options` | None | Swaps the policy at runtime; resident pages are re-registered. |
-| `pin` | `page_id: int`, `write: bool = False` (context manager) | Frame | Fetches the page, unpins on exit (marked dirty if `write`). |
-| `new` | none (context manager) | Frame | Creates a page, unpins it dirty on exit. |
+| `pin` | `page_id: int`, `write: bool = False`, `lsn: int = 0` (context manager) | Frame | Fetches the page, unpins on exit (marked dirty if `write`). |
+| `new` | `lsn: int = 0` (context manager) | Frame | Creates a page, unpins it dirty on exit. |
 | `is_resident` | `page_id: int` | bool | Whether the page is in memory. |
 | `resident_pages` | none | List[int] | Ids of the pages in memory. |
 | `pinned_count` | none | int | Frames currently pinned. |

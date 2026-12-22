@@ -15,13 +15,13 @@ from typing import Dict, Iterator, List, Optional
 
 from ..errors import BufferPoolFullError, PageNotFoundError
 from ..storage.disk_manager import DiskManager
-from ..storage.page import INVALID_PAGE_ID
+from ..storage.page import INVALID_PAGE_ID, PageType
 from .hash_table import FixedSizeHashTable
 from .policies import ReplacementPolicy, create_policy
 
 
 class Frame:
-    __slots__ = ("frame_id", "data", "page_id", "pin_count", "dirty")
+    __slots__ = ("frame_id", "data", "page_id", "pin_count", "dirty", "rec_lsn")
 
     def __init__(self, frame_id: int, size: int):
         self.frame_id = frame_id
@@ -29,6 +29,7 @@ class Frame:
         self.page_id = INVALID_PAGE_ID
         self.pin_count = 0
         self.dirty = False
+        self.rec_lsn = 0
 
 
 @dataclass
@@ -59,7 +60,14 @@ class PoolStats:
 
 
 class BufferPool:
-    def __init__(self, disk: DiskManager, num_frames: int, policy: str = "lru", **policy_options):
+    def __init__(
+        self,
+        disk: DiskManager,
+        num_frames: int,
+        policy: str = "lru",
+        wal=None,
+        **policy_options,
+    ):
         if num_frames < 1:
             raise ValueError("num_frames must be >= 1")
         self.disk = disk
@@ -72,6 +80,7 @@ class BufferPool:
         self._page_table = FixedSizeHashTable(num_frames)   # fixed-size: page id -> frame id
         self._zero = bytes(self.page_size)
         self._lock = threading.RLock()
+        self.wal = wal if wal is not None else disk.wal
         self.policy_name = policy
         self.policy: ReplacementPolicy = create_policy(policy, num_frames, **policy_options)
 
@@ -99,14 +108,14 @@ class BufferPool:
             raise BufferPoolFullError(f"all {self.num_frames} frames are pinned")
         f = self._frames[self._page_table.pop(victim)]
         if f.dirty:
-            self.disk.write_page(victim, f.data)       # write-on-eviction
+            self._write_dirty_frame(victim, f)       # write-on-eviction
             self.stats.dirty_evictions += 1
         self.stats.evictions += 1
-        f.page_id, f.dirty, f.pin_count = INVALID_PAGE_ID, False, 0
+        f.page_id, f.dirty, f.pin_count, f.rec_lsn = INVALID_PAGE_ID, False, 0, 0
         return f
 
     def _release_frame(self, f: Frame) -> None:
-        f.page_id, f.dirty, f.pin_count = INVALID_PAGE_ID, False, 0
+        f.page_id, f.dirty, f.pin_count, f.rec_lsn = INVALID_PAGE_ID, False, 0, 0
         self._free.append(f.frame_id)
 
     # ---- public API ------------------------------------------------------------
@@ -131,7 +140,7 @@ class BufferPool:
             except Exception:
                 self._release_frame(f)
                 raise
-            f.page_id, f.pin_count, f.dirty = page_id, 1, False
+            f.page_id, f.pin_count, f.dirty, f.rec_lsn = page_id, 1, False, 0
             self._page_table[page_id] = f.frame_id
             self.policy.record_access(page_id)
             self.policy.set_evictable(page_id, False)
@@ -147,14 +156,14 @@ class BufferPool:
                 self.disk.free_page(pid)
                 raise
             f.data[:] = self._zero
-            f.page_id, f.pin_count, f.dirty = pid, 1, True
+            f.page_id, f.pin_count, f.dirty, f.rec_lsn = pid, 1, True, 0
             self._page_table[pid] = f.frame_id
             self.policy.record_access(pid)
             self.policy.set_evictable(pid, False)
             self.stats.new_pages += 1
             return f
 
-    def unpin_page(self, page_id: int, is_dirty: bool = False) -> None:
+    def unpin_page(self, page_id: int, is_dirty: bool = False, lsn: int = 0) -> None:
         with self._lock:
             fid = self._page_table.get(page_id)
             if fid is None:
@@ -164,9 +173,18 @@ class BufferPool:
                 raise ValueError(f"page {page_id} is not pinned")
             if is_dirty:
                 f.dirty = True
+                if lsn > 0 and f.rec_lsn == 0:
+                    f.rec_lsn = lsn
             f.pin_count -= 1
             if f.pin_count == 0:
                 self.policy.set_evictable(page_id, True)
+
+    def _write_dirty_frame(self, page_id: int, f: Frame) -> None:
+        if f.data[0] == PageType.NSM_VERSIONED and self.wal is not None:
+            self.wal.flush(f.rec_lsn)
+        self.disk.write_page(page_id, f.data)
+        f.dirty = False
+        f.rec_lsn = 0
 
     def flush_page(self, page_id: int) -> bool:
         with self._lock:
@@ -175,8 +193,7 @@ class BufferPool:
                 return False
             f = self._frames[fid]
             if f.dirty:
-                self.disk.write_page(page_id, f.data)
-                f.dirty = False
+                self._write_dirty_frame(page_id, f)
                 self.stats.flush_writes += 1
             return True
 
@@ -209,20 +226,20 @@ class BufferPool:
 
     # ---- helpers -----------------------------------------------------------
     @contextmanager
-    def pin(self, page_id: int, write: bool = False) -> Iterator[Frame]:
+    def pin(self, page_id: int, write: bool = False, lsn: int = 0) -> Iterator[Frame]:
         f = self.fetch_page(page_id)
         try:
             yield f
         finally:
-            self.unpin_page(page_id, write)
+            self.unpin_page(page_id, write, lsn)
 
     @contextmanager
-    def new(self) -> Iterator[Frame]:
+    def new(self, lsn: int = 0) -> Iterator[Frame]:
         f = self.new_page()
         try:
             yield f
         finally:
-            self.unpin_page(f.page_id, True)
+            self.unpin_page(f.page_id, True, lsn)
 
     def is_resident(self, page_id: int) -> bool:
         return page_id in self._page_table

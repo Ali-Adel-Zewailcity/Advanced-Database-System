@@ -13,4 +13,5 @@ class PageType(IntEnum):
     BTREE_INTERNAL = 5
     BTREE_LEAF = 6
     BTREE_META = 7
+    NSM_VERSIONED = 8
 

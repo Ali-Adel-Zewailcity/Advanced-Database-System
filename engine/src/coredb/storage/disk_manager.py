@@ -43,10 +43,11 @@ class IOStats:
 
 
 class DiskManager:
-    def __init__(self, path: str, page_size: int = 4096, fsync: bool = False):
+    def __init__(self, path: str, page_size: int = 4096, fsync: bool = False, wal=None):
         self.path = path
         self.page_size = page_size
         self.fsync = fsync
+        self.wal = wal
         self.stats = IOStats()
         self._lock = threading.RLock()
         self.num_phys = 1
