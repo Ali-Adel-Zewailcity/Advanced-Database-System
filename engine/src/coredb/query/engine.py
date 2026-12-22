@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from ..errors import CatalogError, QueryError
+from ..errors import CatalogError, QueryError, RecordNotFoundError
 from ..index.base import RID
 from ..index.index_manager import IndexManager
 
@@ -76,31 +76,92 @@ class QueryEngine:
 
     # High-Level Coordinated DML Helpers
 
-    def insert_row(self, table_name: str, row: Sequence[Any]) -> RID:
+    def insert_row(
+        self,
+        table_name: str,
+        row: Sequence[Any],
+        txn=None,
+    ) -> RID:
         """Insert a row into `table_name` and automatically update all its indexes."""
         tbl = self._get_table(table_name)
-        rid = tbl.insert(row)
-        self.index_manager.on_insert(table_name, rid, row)
+        rid = (
+            tbl.insert(row, txn=txn)
+            if getattr(tbl, "versioned", False)
+            else tbl.insert(row)
+        )
+        if not getattr(tbl, "handles_indexes", False):
+            self.index_manager.on_insert(table_name, rid, row)
         return rid
 
-    def update_row(self, table_name: str, rid: RID, new_row: Sequence[Any]) -> RID:
+    def update_row(
+        self,
+        table_name: str,
+        rid: RID,
+        new_row: Sequence[Any],
+        txn=None,
+        re_evaluate=None,
+        predicate=None,
+    ) -> RID:
         """Update a row at `rid` and keep all indexes synchronized (even if RID moves)."""
         tbl = self._get_table(table_name)
-        old_row = tbl.get(rid)
-        new_rid = tbl.update(rid, new_row)
-        self.index_manager.on_update(table_name, rid, old_row, new_rid, new_row)
+        old_row = (
+            tbl.get(rid, txn=txn)
+            if getattr(tbl, "versioned", False)
+            else tbl.get(rid)
+        )
+        if getattr(tbl, "versioned", False):
+            new_rid = tbl.update(
+                rid,
+                new_row,
+                txn=txn,
+                re_evaluate=re_evaluate,
+                predicate=predicate,
+            )
+            if new_rid is None:
+                return None
+        else:
+            new_rid = tbl.update(rid, new_row)
+        if not getattr(tbl, "handles_indexes", False):
+            self.index_manager.on_update(
+                table_name,
+                rid,
+                old_row,
+                new_rid,
+                new_row,
+            )
         return new_rid
 
-    def delete_row(self, table_name: str, rid: RID) -> None:
+    def delete_row(
+        self,
+        table_name: str,
+        rid: RID,
+        txn=None,
+        predicate=None,
+    ) -> None:
         """Delete a row at `rid` and remove its entries from all indexes."""
         tbl = self._get_table(table_name)
-        old_row = tbl.get(rid)
-        tbl.delete(rid)
-        self.index_manager.on_delete(table_name, rid, old_row)
+        old_row = (
+            tbl.get(rid, txn=txn)
+            if getattr(tbl, "versioned", False)
+            else tbl.get(rid)
+        )
+        if getattr(tbl, "versioned", False):
+            deleted = tbl.delete(rid, txn=txn, predicate=predicate)
+        else:
+            tbl.delete(rid)
+            deleted = True
+        if not getattr(tbl, "handles_indexes", False):
+            self.index_manager.on_delete(table_name, rid, old_row)
+        return deleted
 
     # SQL-Like Query Entry Point
 
-    def execute(self, sql: str, force_full_scan: bool = False) -> QueryResult:
+    def execute(
+        self,
+        sql: str,
+        force_full_scan: bool = False,
+        txn=None,
+    ) -> QueryResult:
         t0 = time.perf_counter()
         cleaned = sql.strip().rstrip(";").strip()
         if not cleaned:
@@ -108,13 +169,25 @@ class QueryEngine:
 
         head = cleaned.split(None, 1)[0].upper()
         if head == "SELECT":
-            res = self._exec_select(cleaned, force_full_scan=force_full_scan)
+            res = self._exec_select(
+                cleaned,
+                force_full_scan=force_full_scan,
+                txn=txn,
+            )
         elif head == "INSERT":
-            res = self._exec_insert(cleaned)
+            res = self._exec_insert(cleaned, txn=txn)
         elif head == "UPDATE":
-            res = self._exec_update(cleaned, force_full_scan=force_full_scan)
+            res = self._exec_update(
+                cleaned,
+                force_full_scan=force_full_scan,
+                txn=txn,
+            )
         elif head == "DELETE":
-            res = self._exec_delete(cleaned, force_full_scan=force_full_scan)
+            res = self._exec_delete(
+                cleaned,
+                force_full_scan=force_full_scan,
+                txn=txn,
+            )
         else:
             raise QueryError(f"unsupported SQL statement '{head}'")
 
@@ -194,11 +267,17 @@ class QueryEngine:
         table,
         pred: Optional[_Predicate],
         force_full_scan: bool = False,
+        txn=None,
     ) -> Tuple[List[Tuple[RID, Tuple[Any, ...]]], str, Optional[str], Optional[str]]:
         """Resolve matching `(rid, full_row)` pairs using an index when possible."""
         table_name = table.schema.name
         if pred is None:
-            return list(table.scan()), "full_table_scan", None, None
+            rows = (
+                list(table.scan(txn=txn))
+                if getattr(table, "versioned", False)
+                else list(table.scan())
+            )
+            return rows, "full_table_scan", None, None
 
         col_idx = table.schema.index(pred.column)
         idx = None if force_full_scan else self.index_manager.get_index(table_name, pred.column)
@@ -206,7 +285,17 @@ class QueryEngine:
         if idx is not None and pred.op in ("=", "<", "<=", ">", ">=", "BETWEEN"):
             if pred.op == "=":
                 rids = idx.search(pred.value)
-                rows = [(rid, table.get(rid)) for rid in rids]
+                rows = []
+                for rid in rids:
+                    try:
+                        row = (
+                            table.get(rid, txn=txn)
+                            if getattr(table, "versioned", False)
+                            else table.get(rid)
+                        )
+                    except RecordNotFoundError:
+                        continue
+                    rows.append((rid, row))
                 return rows, "index_equality_scan", idx.name, idx.index_type
 
             if pred.op == "BETWEEN":
@@ -227,20 +316,39 @@ class QueryEngine:
             else:  # "<="
                 pairs = list(idx.range_scan(high=pred.value, include_high=True))
 
-            rows = [(rid, table.get(rid)) for _, rid in pairs]
+            rows = []
+            for _, rid in pairs:
+                try:
+                    row = (
+                        table.get(rid, txn=txn)
+                        if getattr(table, "versioned", False)
+                        else table.get(rid)
+                    )
+                except RecordNotFoundError:
+                    continue
+                rows.append((rid, row))
             return rows, "index_range_scan", idx.name, idx.index_type
 
         # Fallback: full table scan
         matched = [
             (rid, row)
-            for rid, row in table.scan()
+            for rid, row in (
+                table.scan(txn=txn)
+                if getattr(table, "versioned", False)
+                else table.scan()
+            )
             if self._matches(row, col_idx, pred)
         ]
         return matched, "full_table_scan", None, None
 
     # SELECT
 
-    def _exec_select(self, sql: str, force_full_scan: bool = False) -> QueryResult:
+    def _exec_select(
+        self,
+        sql: str,
+        force_full_scan: bool = False,
+        txn=None,
+    ) -> QueryResult:
         m = re.match(
             r"^SELECT\s+(.+?)\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)"
             r"(?:\s+WHERE\s+(.+?))?"
@@ -265,7 +373,10 @@ class QueryEngine:
 
         pred = self._parse_where(where_raw)
         candidates, plan, idx_name, idx_type = self._resolve_candidates(
-            table, pred, force_full_scan=force_full_scan
+            table,
+            pred,
+            force_full_scan=force_full_scan,
+            txn=txn,
         )
 
         if order_col:
@@ -291,7 +402,7 @@ class QueryEngine:
 
     # INSERT
 
-    def _exec_insert(self, sql: str) -> QueryResult:
+    def _exec_insert(self, sql: str, txn=None) -> QueryResult:
         m = re.match(
             r"^INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)"
             r"(?:\s*\(([^)]+)\))?\s+VALUES\s*\((.+)\)$",
@@ -320,7 +431,7 @@ class QueryEngine:
                 )
             row_list = values
 
-        rid = self.insert_row(table_name, row_list)
+        rid = self.insert_row(table_name, row_list, txn=txn)
         return QueryResult(
             columns=["rid"],
             rows=[(rid,)],
@@ -331,7 +442,12 @@ class QueryEngine:
 
     # UPDATE
 
-    def _exec_update(self, sql: str, force_full_scan: bool = False) -> QueryResult:
+    def _exec_update(
+        self,
+        sql: str,
+        force_full_scan: bool = False,
+        txn=None,
+    ) -> QueryResult:
         m = re.match(
             r"^UPDATE\s+([A-Za-z_][A-Za-z0-9_]*)\s+SET\s+(.+?)(?:\s+WHERE\s+(.+))?$",
             sql,
@@ -349,18 +465,54 @@ class QueryEngine:
             if "=" not in part:
                 raise QueryError(f"invalid SET assignment: {part!r}")
             col, val_s = part.split("=", 1)
-            assignments.append((table.schema.index(col.strip()), self._parse_literal(val_s)))
+            expr = re.match(
+                r"^([A-Za-z_][A-Za-z0-9_]*)\s*([+-])\s*(.+)$",
+                val_s.strip(),
+            )
+            if expr:
+                source, op, amount_s = expr.groups()
+                amount = self._parse_literal(amount_s)
+                source_idx = table.schema.index(source)
+
+                def expression(row, source_idx=source_idx, op=op, amount=amount):
+                    value = row[source_idx]
+                    return value + amount if op == "+" else value - amount
+
+                value = expression
+            else:
+                value = self._parse_literal(val_s)
+            assignments.append((table.schema.index(col.strip()), value))
 
         candidates, plan, idx_name, idx_type = self._resolve_candidates(
-            table, pred, force_full_scan=force_full_scan
+            table,
+            pred,
+            force_full_scan=force_full_scan,
+            txn=txn,
         )
         new_rids: List[RID] = []
+        def re_evaluate(latest_row):
+            updated = list(latest_row)
+            for cidx, value in assignments:
+                updated[cidx] = value(updated) if callable(value) else value
+            return tuple(updated)
+
+        predicate = None
+        if pred is not None:
+            col_idx = table.schema.index(pred.column)
+            predicate = lambda row: self._matches(row, col_idx, pred)
+
         for old_rid, old_row in candidates:
-            updated = list(old_row)
-            for cidx, new_val in assignments:
-                updated[cidx] = new_val
-            new_rid = self.update_row(table_name, old_rid, updated)
-            new_rids.append(new_rid)
+            updated = re_evaluate(old_row)
+            new_rid = self.update_row(
+                table_name,
+                old_rid,
+                updated,
+                txn=txn,
+                re_evaluate=re_evaluate,
+                predicate=predicate,
+            )
+            if new_rid is not None:
+                new_rids.append(new_rid)
 
         return QueryResult(
             columns=[],
@@ -374,7 +526,12 @@ class QueryEngine:
 
     # DELETE
 
-    def _exec_delete(self, sql: str, force_full_scan: bool = False) -> QueryResult:
+    def _exec_delete(
+        self,
+        sql: str,
+        force_full_scan: bool = False,
+        txn=None,
+    ) -> QueryResult:
         m = re.match(
             r"^DELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+WHERE\s+(.+))?$",
             sql,
@@ -388,12 +545,25 @@ class QueryEngine:
         pred = self._parse_where(where_raw)
 
         candidates, plan, idx_name, idx_type = self._resolve_candidates(
-            table, pred, force_full_scan=force_full_scan
+            table,
+            pred,
+            force_full_scan=force_full_scan,
+            txn=txn,
         )
         deleted_rids: List[RID] = []
+        predicate = None
+        if pred is not None:
+            col_idx = table.schema.index(pred.column)
+            predicate = lambda row: self._matches(row, col_idx, pred)
         for rid, _ in candidates:
-            self.delete_row(table_name, rid)
-            deleted_rids.append(rid)
+            deleted = self.delete_row(
+                table_name,
+                rid,
+                txn=txn,
+                predicate=predicate,
+            )
+            if deleted:
+                deleted_rids.append(rid)
 
         return QueryResult(
             columns=[],

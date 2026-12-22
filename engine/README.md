@@ -95,12 +95,19 @@ The public facade. Exports `Database`.
 | `pool` | BufferPool | The buffer pool all tables read and write through. |
 | `indexes` | IndexManager | Shared M2 index manager using the M1 buffer pool. |
 | `query` | QueryEngine | SQL-like query facade registered with the open tables. |
+| `transaction_manager` | Optional[TransactionManager] | Transaction lifecycle manager when `Config.transactions=True`. |
+| `lock_manager` | Optional[LockManager] | Shared lock manager when transactions are enabled. |
+| `wal` | Optional[WAL] | Database WAL at `<db path>.wal` when transactions are enabled. |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `create_table` | `name: str`, `schema: Union[Schema, Sequence[Column]]`, `layout: Optional[str] = None` | StorageLayout | Creates a table; `layout` defaults to `config.default_layout`. `CatalogError` if the name exists. |
 | `create_index` | `table_name: str`, `column_name: str`, `**options` | Index | Creates or populates an index using the shared M1 pool. |
-| `execute` | `sql: str`, `force_full_scan: bool = False` | QueryResult | Executes a SQL-like statement against registered tables. |
+| `execute` | `sql: str`, `force_full_scan: bool = False`, `txn: Optional[Transaction] = None` | QueryResult | Executes a SQL-like statement against registered tables. |
+| `begin` | `isolation: str = "read committed"` | Transaction | Begins an explicit transaction on the current thread. |
+| `commit` | `txn: Transaction` | None | Commits an explicit transaction. |
+| `abort` | `txn: Transaction` | None | Aborts an explicit transaction. |
+| `transaction` | `isolation: str = "read committed"` | context manager | Commits on normal exit and aborts on exception. |
 | `table` | `name: str` | StorageLayout | Opens an existing table. `CatalogError` if unknown. |
 | `drop_table` | `name: str` | None | Frees all of the table's pages and removes it from the catalog. |
 | `tables` | none | List[str] | Sorted table names. |
@@ -111,6 +118,74 @@ The public facade. Exports `Database`.
 | `reset_stats` | none | None | Zeroes the pool and disk counters. |
 | `checkpoint` | none | None | Persists table metadata, writes every dirty page and syncs the file. |
 | `close` | none | None | Checkpoints and closes the file; safe to call twice. |
+
+When transactions are enabled, new NSM tables without object columns are versioned.
+DSM tables and tables containing `Column.object_column=True` remain autocommit-only;
+explicit transaction writes to them raise `TransactionError`.
+
+#### Module `coredb.api.versioned_table`
+
+**Class `VersionedTable`**: MVCC wrapper around a versioned NSM heap.
+
+`VersionedTable(table: NSMTable, transaction_manager: TransactionManager, key_columns: Optional[Sequence[str]] = None)`.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `create` | `pool`, `schema`, `transaction_manager`, `key_columns=None` (classmethod) | VersionedTable | Creates a versioned NSM table and logs its initial pages. |
+| `open` | `pool`, `schema`, `header_page_id`, `transaction_manager`, `key_columns=None` (classmethod) | VersionedTable | Opens a versioned NSM table. |
+| `insert` | `row: Sequence`, `txn: Optional[Transaction] = None` | RID | Inserts a version; uses an autocommit transaction when no explicit transaction is active. |
+| `get` | `rid`, `txn: Optional[Transaction] = None` | Tuple | Returns the visible row or raises `RecordNotFoundError`. |
+| `update` | `rid`, `row: Sequence`, `txn: Optional[Transaction] = None`, `re_evaluate=None`, `predicate=None` | Optional[RID] | Sets the old version's xmax and inserts a new version; callbacks re-evaluate assignments and recheck predicates. |
+| `delete` | `rid`, `txn: Optional[Transaction] = None`, `predicate=None` | bool | Sets xmax on the latest visible version; returns false when a predicate no longer matches. |
+| `scan` | `columns: Optional[Sequence[str]] = None`, `txn: Optional[Transaction] = None` | Iterator | Visible `(rid, row)` pairs. |
+| `count` | `txn: Optional[Transaction] = None` | int | Visible row count. |
+
+Old-version cleanup is not implemented; old versions remain in the heap.
+
+| Isolation | Snapshot timing | Prevented anomalies | Conflict behavior |
+|---|---|---|---|
+| `read committed` | New snapshot for each statement/read | Dirty reads | Row X locks prevent lost updates; non-repeatable reads and phantoms remain possible. |
+| `repeatable read` | At `BEGIN` | Dirty reads, non-repeatable reads, phantoms | First updater wins for a changed row; write skew is possible. |
+| `serializable` | Latest committed data after taking table S lock | Dirty reads, non-repeatable reads, phantoms, write skew | Reads hold table S; writes acquire table X (upgrading S) and row X. |
+
+#### Module `coredb.api.constraint_table`
+
+**Class `ConstraintTable`**: delegates to a `VersionedTable` and enforces visible-version
+primary/unique checks and optional foreign-key RESTRICT checks.
+
+`ConstraintTable(table: VersionedTable, index_manager, foreign_keys=None, tables=None)`.
+
+#### Module `coredb.index.indexed_table`
+
+**Class `IndexedTable`**: index lookup wrapper that filters every candidate through MVCC visibility.
+
+`IndexedTable(table, index_manager)`.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `lookup` | `column: str`, `key`, `txn: Optional[Transaction] = None` | List[Tuple[RID, Tuple]] | Visible index-equality matches. |
+| `range_lookup` | `column: str`, `low=None`, `high=None`, `include_low=True`, `include_high=True`, `txn=None` | List[Tuple[RID, Tuple]] | Visible index-range matches. |
+
+#### Module `coredb.index.index_manager`
+
+**Class `IndexManager`**: creates and maintains B+ Tree/LSM indexes.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `register_table` | `table` | None | Marks a versioned table so index maintenance keeps every version. |
+| `create_index` | `table`, `column_name`, `index_name=None`, `index_type="auto"`, `unique=False`, `workload=None`, `populate=True`, `lsm_memtable_bytes=32768` | Index | Creates an index. Versioned logical unique indexes are physically non-unique. |
+| `unique_columns` | `table_name: str` | List[str] | Logical unique columns registered for a table. |
+
+#### Module `coredb.query.engine`
+
+**Class `QueryEngine`**: SQL-like query facade.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `execute` | `sql: str`, `force_full_scan: bool = False`, `txn: Optional[Transaction] = None` | QueryResult | Executes a statement in an explicit transaction when provided. |
+| `insert_row` | `table_name: str`, `row: Sequence`, `txn: Optional[Transaction] = None` | RID | Coordinated insert and index maintenance. |
+| `update_row` | `table_name: str`, `rid`, `new_row: Sequence`, `txn=None`, `re_evaluate=None`, `predicate=None` | Optional[RID] | Coordinated update; versioned tables re-evaluate and recheck after locking. |
+| `delete_row` | `table_name: str`, `rid`, `txn=None`, `predicate=None` | bool | Coordinated delete with optional predicate recheck. |
 
 ---
 
@@ -173,7 +248,7 @@ Transaction lifecycle and lock management.
 
 **Class `Transaction`** (dataclass): transaction metadata.
 
-`Transaction(id: int, isolation: str, start_ts: int, state=ACTIVE, commit_ts=0, last_lsn=0, write_set=[], held_locks={})`.
+`Transaction(id: int, isolation: str, start_ts: int, state=ACTIVE, commit_ts=0, snapshot_ts=0, last_lsn=0, write_set=[], held_locks={}, manager=None)`.
 
 | Attribute | Type | Description |
 |---|---|---|
@@ -181,10 +256,12 @@ Transaction lifecycle and lock management.
 | `state` | TransactionState | Current lifecycle state. |
 | `start_ts` | int | Start timestamp. |
 | `commit_ts` | int | Commit timestamp; zero until commit. |
+| `snapshot_ts` | int | Snapshot timestamp for repeatable read; zero for other levels. |
 | `isolation` | str | `read committed`, `repeatable read`, or `serializable`. |
 | `last_lsn` | int | Latest WAL LSN written by the transaction. |
 | `write_set` | List[int] | WAL LSNs of logged writes. |
 | `held_locks` | Dict[Tuple, str] | Resource-to-mode locks held by the transaction. |
+| `manager` | Optional[TransactionManager] | Owning transaction manager used for status checks. |
 
 #### Module `coredb.transaction.transaction_manager`
 
@@ -200,11 +277,20 @@ Transaction lifecycle and lock management.
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `begin` | `isolation: str = "read committed"` | Transaction | Creates an active transaction and appends `BEGIN`. |
-| `record_write` | `txn: Transaction`, `record: Mapping` | int | Appends a write record and adds its LSN to the transaction write set. |
+| `record_write` | `txn: Transaction`, `record: Mapping`, `undo: bool = True` | int | Appends a write record and adds its LSN to the transaction write set unless `undo=False`. |
 | `commit` | `txn: Transaction` | None | Appends and flushes `COMMIT`, marks the transaction committed, releases locks, and appends `END`. |
 | `abort` | `txn: Transaction` | None | Writes CLRs for the write set, appends `ABORT` and `END`, flushes, and releases locks. |
 | `get` | `txn_id: int` | Transaction | Returns a transaction by id. |
+| `status` | `txn_id: int` | Tuple[str, int] | Transaction state and commit timestamp; unknown older ids are treated as committed. |
+| `current_timestamp` | none | int | Allocates a new timestamp. |
+| `current` | property | Optional[Transaction] | Current transaction for the calling thread. |
 | `active_transactions` | property | Dict[int, Transaction] | Active transactions keyed by id. |
+
+#### Module `coredb.transaction.mvcc`
+
+| Function | Parameters | Returns | Description |
+|---|---|---|---|
+| `visible` | `xmin: int`, `xmax: int`, `snapshot: int`, `txn: Transaction or TransactionManager` | bool | Returns whether a version is visible, including own-write and own-delete rules. |
 
 #### Module `coredb.transaction.lock_manager`
 
@@ -434,6 +520,12 @@ Internal constants: `_HDR`, `_MAGIC = b"NSMH"` (table header page).
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `rebuild_free_space_map` | none | None | Walks the heap once to find pages with free space; call after reopening to reuse space freed earlier. |
+| `create_versioned` | `pool: BufferPool`, `schema: Schema` (classmethod) | NSMTable | Creates a 24-byte-header versioned heap. |
+| `open_versioned` | `pool: BufferPool`, `schema: Schema`, `header_page_id: int` (classmethod) | NSMTable | Opens a versioned heap. |
+| `raw_insert` | `rec: bytes`, `lsn: int = 0`, `record_callback=None`, `page_callback=None` | RID | Inserts an encoded version record and optionally logs its page changes. |
+| `raw_get` | `rid: RID` | bytes | Returns the physical encoded record. |
+| `raw_set_xmax` | `rid: RID`, `xmax: int`, `lsn: int` | bytes | Rewrites only the 16-byte version prefix and returns the old bytes. |
+| `scan_raw` | none | Iterator[Tuple[RID, bytes]] | Physical records without MVCC filtering. |
 
 ##### Module `coredb.storage.layouts.column_store`
 
@@ -633,7 +725,7 @@ Column types, schemas, row encoding and the persistent table catalog. Exports `C
 |---|---|---|---|
 | `parse` | `name: str or DataType` (classmethod) | DataType | Case-insensitive lookup; aliases `INT`, `BIGINT`, `BOOL`, `DOUBLE`, `REAL`, `NUMERIC`, `TIMESTAMPTZ`, `BLOB`, `STRING`. `SchemaError` if unknown. |
 
-**Class `Column`** (frozen dataclass): `Column(name, type, nullable=True, max_length=None, precision=None, scale=None)`.
+**Class `Column`** (frozen dataclass): `Column(name, type, nullable=True, max_length=None, precision=None, scale=None, object_column=False)`.
 
 | Attribute | Type | Description |
 |---|---|---|
@@ -642,6 +734,7 @@ Column types, schemas, row encoding and the persistent table catalog. Exports `C
 | `nullable` | bool | Whether NULL is allowed (default `True`). |
 | `max_length` | Optional[int] | `VARCHAR` limit (default 255). |
 | `precision`, `scale` | Optional[int] | `DECIMAL(p, s)` (defaults 18 and 2). |
+| `object_column` | bool | Marks an external object URI column; tables containing one are not versioned. |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|

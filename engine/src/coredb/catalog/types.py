@@ -56,6 +56,7 @@ class Column:
     max_length: Optional[int] = None   # VARCHAR(n)
     precision: Optional[int] = None    # DECIMAL(p, s)
     scale: Optional[int] = None
+    object_column: bool = False
     _st: Optional[struct.Struct] = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -154,9 +155,11 @@ class Column:
 
     def to_dict(self) -> dict:
         return {"name": self.name, "type": self.type.value, "nullable": self.nullable,
-                "max_length": self.max_length, "precision": self.precision, "scale": self.scale}
+                "max_length": self.max_length, "precision": self.precision,
+                "scale": self.scale, "object_column": self.object_column}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Column":
         return cls(d["name"], DataType.parse(d["type"]), d.get("nullable", True),
-                   d.get("max_length"), d.get("precision"), d.get("scale"))
+                   d.get("max_length"), d.get("precision"), d.get("scale"),
+                   d.get("object_column", False))

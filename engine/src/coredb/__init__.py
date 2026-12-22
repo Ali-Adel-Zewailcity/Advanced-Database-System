@@ -1,5 +1,7 @@
 """coredb - a database system built from the ground up (storage engine, buffer pool, row/column layouts)."""
 from .api.database import Database
+from .api.constraint_table import ConstraintTable
+from .api.versioned_table import VersionedTable
 from .buffer import BufferPool, available_policies
 from .catalog import Column, DataType, Schema
 from .config import Config, auto_buffer_frames
@@ -20,6 +22,7 @@ from .transaction import (
     TransactionState,
     WaitForGraph,
 )
+from .index.indexed_table import IndexedTable
 
 __version__ = "0.1.0"
 __all__ = ["Database", "Config", "auto_buffer_frames", "Column", "DataType", "Schema",
@@ -27,4 +30,4 @@ __all__ = ["Database", "Config", "auto_buffer_frames", "Column", "DataType", "Sc
            "LSMTreeIndex", "IndexManager", "WorkloadProfile", "QueryEngine",
            "QueryResult", "ObjectStore", "AuthenticatedStreamHook", "LockManager",
            "Transaction", "TransactionManager", "TransactionState", "WaitForGraph",
-           "__version__"]
+           "VersionedTable", "ConstraintTable", "IndexedTable", "__version__"]

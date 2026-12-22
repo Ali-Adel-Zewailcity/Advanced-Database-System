@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import time
+from threading import local
 from threading import RLock
-from typing import Dict, Mapping, Optional
+from typing import Dict, Mapping, Optional, Tuple
 
 from ..errors import TransactionError, TransactionStateError
 from ..recovery.wal import WAL
@@ -25,6 +26,7 @@ class TransactionManager:
         self._next_txn_id = 1
         self._timestamp = time.time_ns()
         self._lock = RLock()
+        self._local = local()
         for record in wal.iterate():
             self._next_txn_id = max(self._next_txn_id, record.txn_id + 1)
         self.lock_manager.set_deadlock_callback(self._abort_deadlock_victim)
@@ -32,6 +34,14 @@ class TransactionManager:
     def _next_timestamp(self) -> int:
         self._timestamp = max(time.time_ns(), self._timestamp + 1)
         return self._timestamp
+
+    def current_timestamp(self) -> int:
+        with self._lock:
+            return self._next_timestamp()
+
+    @property
+    def current(self) -> Optional[Transaction]:
+        return getattr(self._local, "transaction", None)
 
     def _normalize_isolation(self, isolation: str) -> str:
         value = isolation.lower().replace("_", " ").replace("-", " ").strip()
@@ -70,13 +80,25 @@ class TransactionManager:
                 id=self._next_txn_id,
                 isolation=isolation,
                 start_ts=self._next_timestamp(),
+                snapshot_ts=(
+                    self._timestamp
+                    if isolation == "repeatable read"
+                    else 0
+                ),
+                manager=self,
             )
             self._next_txn_id += 1
             self._transactions[txn.id] = txn
             self._append(txn, "BEGIN")
+            self._local.transaction = txn
             return txn
 
-    def record_write(self, txn: Transaction, record: Mapping) -> int:
+    def record_write(
+        self,
+        txn: Transaction,
+        record: Mapping,
+        undo: bool = True,
+    ) -> int:
         with self._lock:
             if txn.state != TransactionState.ACTIVE:
                 raise TransactionStateError(
@@ -87,7 +109,8 @@ class TransactionManager:
             item["prev_lsn"] = txn.last_lsn
             lsn = self.wal.append(item)
             txn.last_lsn = lsn
-            txn.write_set.append(lsn)
+            if undo:
+                txn.write_set.append(lsn)
             return lsn
 
     def commit(self, txn: Transaction) -> None:
@@ -103,6 +126,8 @@ class TransactionManager:
             self.lock_manager.release_all(txn)
             txn.held_locks.clear()
             self._append(txn, "END")
+            if getattr(self._local, "transaction", None) is txn:
+                self._local.transaction = None
 
     def abort(self, txn: Transaction) -> None:
         with self._lock:
@@ -130,6 +155,8 @@ class TransactionManager:
             txn.state = TransactionState.ABORTED
             self.lock_manager.release_all(txn)
             txn.held_locks.clear()
+            if getattr(self._local, "transaction", None) is txn:
+                self._local.transaction = None
 
     def _abort_deadlock_victim(self, txn_id: int) -> None:
         txn = self._transactions.get(txn_id)
@@ -142,6 +169,17 @@ class TransactionManager:
                 return self._transactions[txn_id]
             except KeyError:
                 raise TransactionError(f"unknown transaction {txn_id}") from None
+
+    def status(self, txn_id: int) -> Tuple[str, int]:
+        with self._lock:
+            txn = self._transactions.get(txn_id)
+            if txn is None:
+                return "COMMITTED", 0
+            if txn.state == TransactionState.ACTIVE:
+                return "ACTIVE", 0
+            if txn.state == TransactionState.ABORTED:
+                return "ABORTED", 0
+            return "COMMITTED", txn.commit_ts
 
     @property
     def active_transactions(self) -> Dict[int, Transaction]:

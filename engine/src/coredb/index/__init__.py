@@ -8,6 +8,7 @@ from .index_manager import (
     SelectionDecision,
     WorkloadProfile,
 )
+from .indexed_table import IndexedTable
 
 __all__ = [
     "Index",
@@ -21,4 +22,5 @@ __all__ = [
     "IndexSelectionPolicy",
     "SelectionDecision",
     "WorkloadProfile",
+    "IndexedTable",
 ]

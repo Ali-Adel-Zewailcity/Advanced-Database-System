@@ -123,6 +123,7 @@ class _ManagedIndex:
     col_idx: int
     index: Index
     decision: SelectionDecision
+    logical_unique: bool = False
     observed_reads: int = 0
     observed_writes: int = 0
 
@@ -145,8 +146,13 @@ class IndexManager:
         self._indexes: Dict[str, Dict[str, _ManagedIndex]] = {}
         # index_name -> (table_name, column_name)
         self._by_name: Dict[str, Tuple[str, str]] = {}
+        self._versioned_tables: set[str] = set()
 
     # Index Creation & Selection 
+
+    def register_table(self, table) -> None:
+        if getattr(table, "versioned", False):
+            self._versioned_tables.add(table.schema.name)
 
     def create_index(
         self,
@@ -164,6 +170,7 @@ class IndexManager:
         `index_type` may be "auto", "btree", or "lsm".
         """
         table_name = table.schema.name
+        self.register_table(table)
         if column_name not in [c.name for c in table.schema.columns]:
             raise CatalogError(f"column '{column_name}' does not exist on table '{table_name}'")
 
@@ -186,19 +193,20 @@ class IndexManager:
         else:
             raise IndexError(f"unsupported index_type '{index_type}' (use 'auto', 'btree', or 'lsm')")
 
+        physical_unique = unique and table_name not in self._versioned_tables
         if decision.chosen_type == "btree":
             idx: Index = BPlusTreeIndex.create(
                 pool=self.pool,
                 name=name,
                 column_name=column_name,
-                unique=unique,
+                unique=physical_unique,
             )
         else:
             idx = LSMTreeIndex(
                 storage_dir=self.lsm_root_dir / name,
                 name=name,
                 column_name=column_name,
-                unique=unique,
+                unique=physical_unique,
                 memtable_max_bytes=lsm_memtable_bytes,
             )
 
@@ -216,6 +224,7 @@ class IndexManager:
             col_idx=col_idx,
             index=idx,
             decision=decision,
+            logical_unique=unique,
         )
         self._indexes.setdefault(table_name, {})[column_name] = managed
         self._by_name[name] = (table_name, column_name)
@@ -243,7 +252,7 @@ class IndexManager:
                     "table": t,
                     "column": col,
                     "type": m.index.index_type,
-                    "unique": m.index.unique,
+                    "unique": m.logical_unique,
                     "reason": m.decision.reason,
                     "observed_reads": m.observed_reads,
                     "observed_writes": m.observed_writes,
@@ -273,21 +282,23 @@ class IndexManager:
         new_rid: RID,
         new_row: Sequence[Any],
     ) -> None:
+        versioned = table_name in self._versioned_tables
         for m in self._indexes.get(table_name, {}).values():
             old_val = old_row[m.col_idx]
             new_val = new_row[m.col_idx]
             if old_val == new_val and old_rid == new_rid:
                 continue
-            if old_val is not None:
+            if old_val is not None and not versioned:
                 m.index.delete(old_val, old_rid)
             if new_val is not None:
                 m.index.insert(new_val, new_rid)
             m.observed_writes += 1
 
     def on_delete(self, table_name: str, rid: RID, row: Sequence[Any]) -> None:
+        versioned = table_name in self._versioned_tables
         for m in self._indexes.get(table_name, {}).values():
             val = row[m.col_idx]
-            if val is not None:
+            if val is not None and not versioned:
                 m.index.delete(val, rid)
                 m.observed_writes += 1
 
@@ -313,7 +324,7 @@ class IndexManager:
             read_ratio=obs_read_ratio,
             range_query_ratio=min(1.0, range_ratio),
         )
-        new_decision = self.policy.choose(obs_profile, unique=m.index.unique)
+        new_decision = self.policy.choose(obs_profile, unique=m.logical_unique)
         if new_decision.chosen_type == m.index.index_type:
             m.decision = new_decision
             return new_decision
@@ -321,7 +332,7 @@ class IndexManager:
         # Migrate to the better-suited index structure
         old_index = m.index
         name = old_index.name
-        unique = old_index.unique
+        unique = m.logical_unique
         old_index.close()
         del self._indexes[table_name][column_name]
         del self._by_name[name]
@@ -337,6 +348,13 @@ class IndexManager:
         )
         self._indexes[table_name][column_name].decision = new_decision
         return new_decision
+
+    def unique_columns(self, table_name: str) -> List[str]:
+        return [
+            column
+            for column, m in self._indexes.get(table_name, {}).items()
+            if m.logical_unique
+        ]
 
     def flush_all(self) -> None:
         for cols in self._indexes.values():
