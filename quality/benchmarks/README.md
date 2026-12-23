@@ -198,3 +198,14 @@ measurements and plots are tracked so benchmarks can be reviewed offline.
 
 * `python quality/benchmarks/contention/run.py` exercises 1, 4 and 8 writers on shared and independent integer keys. Each of six configurations runs one warm-up and five measured rounds of 64 updates against the same database. Report aggregate throughput from round elapsed time. The per-request latency samples include queueing. The script validates indexes, reopen, open file counts, history and lock cleanup. It also measures background TCP elections with one blocked route and a 20 ms tick.
 * `python quality/benchmarks/query_processing/run.py --orders 6000 --repeats 5` repeats the query suite at five times the standard order count. Custom order counts add a suffix to the saved files so both sizes remain available.
+
+## IVF tuning at 4,096 vectors
+
+Run `python quality/benchmarks/vector_search/tune.py` to embed eight variations
+of 512 catalog descriptions, build 16 and 64 inverted lists and vary the number
+of probes. The test checks exact top ten and full-probe search against an
+independent ranking. Compare per-prompt recall, worst recall and mean recall
+in [the raw data](../analysis/results/ivf_tuning.json). Averages can hide a
+miss on one query. The build and query measurements use five passes after
+warm-up. The initial 4,096-record encoding is a single setup workload
+with its wall-clock duration recorded separately.

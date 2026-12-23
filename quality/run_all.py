@@ -65,3 +65,4 @@ if __name__ == "__main__":
     if stage != "verify":
         for name, options in BENCHMARKS:
             run(f"quality/benchmarks/{name}/run.py", *options)
+        run("quality/benchmarks/vector_search/tune.py")
