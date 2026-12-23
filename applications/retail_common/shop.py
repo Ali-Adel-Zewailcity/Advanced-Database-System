@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..embeddings import sample
 from .catalog import product, CATEGORIES
+from .operations import Operations
 
 SCHEMA = json.loads(Path(__file__).with_name("schema.json").read_text())
 TABLES = (
@@ -77,7 +78,7 @@ def indexes():
     yield "products", "unit_price", False
 
 
-class Shop:
+class Shop(Operations):
     def _next(self, table):
         return (self.run(f"SELECT MAX(id) FROM {table}")[0][0] or 0) + 1
 
@@ -181,6 +182,7 @@ class Shop:
 
     def place(self, customer, items, now=None):
         now = now or datetime.now(timezone.utc)
+        items = list(items)
         if not items:
             raise ValueError("empty order")
         with self.transaction():

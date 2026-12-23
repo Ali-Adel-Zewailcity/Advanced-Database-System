@@ -78,3 +78,59 @@ def test_real_process_exit(dbfile, phase):
                 == ([(1,)] if committed else [])
             )
         assert shop.db.last_recovery["records"] >= 2
+
+
+@pytest.mark.parametrize("backend", [Native, Baseline])
+def test_returns_and_shipment_lifecycle(backend, tmp_path):
+    path = tmp_path / "life.db"
+    with backend(path) as shop:
+        shop.seed()
+        order, _ = shop.place(1, [(1, 2), (1, 1), (2, 1)])
+        with pytest.raises(ValueError):
+            shop.request_return(order, [(1, 1)])
+        shop.fulfill(order, "ship")
+        assert shop.stock(1) == (97, 0)
+        with pytest.raises(ValueError):
+            shop.fulfill(order, "cancel")
+        shop.fulfill(order, "deliver")
+        shop.run("UPDATE products SET unit_price=123 WHERE id=1")
+        key, refund = shop.request_return(order, [(1, 1), (1, 1)], "wrong color")
+        assert refund == Decimal("12.74")
+        with pytest.raises(ValueError):
+            shop.request_return(order, [(1, 2)])
+        with pytest.raises(ValueError):
+            shop.resolve(key, "complete")
+        shop.resolve(key, "reject")
+        second, refund = shop.request_return(order, [(1, 2), (2, 1)])
+        assert refund == Decimal("20.48")
+        shop.resolve(second, "approve")
+    with backend(path) as shop:
+        assert shop.resolve(second, "complete") == "completed"
+        assert shop.stock(1) == (99, 0) and shop.stock(2) == (100, 0)
+        with pytest.raises(ValueError):
+            shop.resolve(second, "complete")
+        with pytest.raises(ValueError):
+            shop.request_return(order, [(1, 2)])
+        sale, _ = shop.place(1, [(1, 2)])
+        assert shop.fulfill(sale, "cancel") == "cancelled"
+        assert shop.stock(1) == (99, 0)
+
+
+@pytest.mark.parametrize("backend", [Native, Baseline])
+def test_procurement_atomic_receipts(backend, tmp_path):
+    with backend(tmp_path / "procure.db") as shop:
+        shop.seed()
+        with pytest.raises(ValueError):
+            shop.procure(1, [(1, 4), (200, 1)])
+        assert shop.run("SELECT id FROM purchase_orders") == [(1,)]
+        shop.run("UPDATE supplier_products SET supplier_price=2 WHERE product_id=1")
+        order, total = shop.procure(1, [(1, 2), (1, 1), (2, 5)])
+        assert total == Decimal("31.15")
+        with pytest.raises(ValueError):
+            shop.receive(order, [(1, 1), (2, 6)])
+        assert shop.stock(1) == (100, 0)
+        assert shop.receive(order, [(1, 1)]) == "partially_received"
+        assert shop.receive(order, [(1, 2), (2, 5)]) == "received"
+        with pytest.raises(ValueError):
+            shop.receive(order, [(1, 1)])
+        assert shop.stock(1) == (103, 0) and shop.stock(2) == (105, 0)

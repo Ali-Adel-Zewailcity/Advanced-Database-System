@@ -22,6 +22,19 @@ def main():
     sub = commands.add_parser("purchase")
     sub.add_argument("customer", type=int)
     sub.add_argument("items", nargs="+", metavar="PRODUCT:QUANTITY")
+    for cmd, subject in (
+        ("procure", "supplier"),
+        ("receive", "purchase order"),
+        ("return", "delivered sale"),
+    ):
+        sub = commands.add_parser(cmd)
+        sub.add_argument("key", type=int, help=subject + " ID")
+        sub.add_argument("items", nargs="+", metavar="PRODUCT:QUANTITY")
+        if cmd == "return":
+            sub.add_argument("--reason")
+    for cmd in ("ship", "deliver", "cancel", "approve", "reject", "complete"):
+        sub = commands.add_parser(cmd)
+        sub.add_argument("key", type=int)
     sub = commands.add_parser("prices")
     sub.add_argument("low", type=Decimal)
     sub.add_argument("high", type=Decimal)
@@ -50,6 +63,18 @@ def main():
             lines = [tuple(map(int, item.split(":"))) for item in args.items]
             order, total = shop.place(args.customer, lines)
             print(f"Confirmed order {order} for {total:.2f}")
+        elif args.command in ("procure", "receive", "return"):
+            lines = [tuple(map(int, item.split(":"))) for item in args.items]
+            if args.command == "return":
+                print(shop.request_return(args.key, lines, args.reason))
+            elif args.command == "procure":
+                print(shop.procure(args.key, lines))
+            else:
+                print(shop.receive(args.key, lines))
+        elif args.command in ("ship", "deliver", "cancel"):
+            print(shop.fulfill(args.key, args.command))
+        elif args.command in ("approve", "reject", "complete"):
+            print(shop.resolve(args.key, args.command))
         elif args.command == "search":
             vector = sample()["queries"].get(args.text)
             if vector is None:
