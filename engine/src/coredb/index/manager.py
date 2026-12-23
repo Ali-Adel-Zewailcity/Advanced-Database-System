@@ -20,11 +20,12 @@ from __future__ import annotations
 import os
 import re
 import struct
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..buffer.buffer_pool import BufferPool
-from ..errors import CatalogError, CorruptDatabaseError, IndexOperationError
+from ..errors import CatalogError, CorruptDatabaseError, DuplicateKeyError, IndexOperationError
 from .base import Entry, Index
 from .btree import BPlusTree
 from .keys import ALL_ROWS, NO_ROWS, KeyCodec, normalize_bound, prefix_successor
@@ -140,6 +141,7 @@ class IndexDef:
     meta_page: Optional[int] = None  # B+ Tree meta page
     options: dict = field(default_factory=dict)       # LSM options
     decision: dict = field(default_factory=dict)
+    versioned: bool = False          # entries of all row versions; uniqueness is checked by the table
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -151,6 +153,8 @@ class IndexDef:
 
 class ManagedIndex:
     """One index of one table."""
+
+    latch = nullcontext()                    # held around each use of the structure; see IndexManager.latch
 
     def __init__(self, defn: IndexDef, index: Index, codec: KeyCodec, rids: RidCodec):
         self.defn, self.index, self.codec, self.rids = defn, index, codec, rids
@@ -173,6 +177,14 @@ class ManagedIndex:
 
     def key_for_row(self, row: Sequence) -> Optional[bytes]:
         return self.codec.key_for_row(row)
+
+    def key_for_values(self, values: Sequence[Any]) -> Optional[bytes]:
+        """The key of a row with these values in the index columns (None: no row can have them)."""
+        return self._prefix(values)
+
+    def key_resource(self, key: bytes) -> tuple:
+        """What a transaction locks to keep this key as it is."""
+        return ("key", self.name, key)
 
     def rid_bytes(self, rid: Any) -> bytes:
         return self.rids.to_bytes(rid)
@@ -240,15 +252,22 @@ class ManagedIndex:
         """Rids of the rows satisfying the predicates, in key order (descending if `reverse`)."""
         if not conditions and len(equals) == len(self.codec) and not reverse:
             prefix = self._prefix(equals)
-            return [] if prefix is None else [self.rids.from_bytes(r) for r in self.index.search(prefix)]
+            if prefix is None:
+                return []
+            with self.latch:
+                return [self.rids.from_bytes(r) for r in self.index.search(prefix)]
         b = self.bounds(equals, conditions)
         if b is None:
             return []
-        return [self.rids.from_bytes(r) for _, r in self.index.range(b[0], b[1], True, False, reverse)]
+        with self.latch:
+            return [self.rids.from_bytes(r) for _, r in self.index.range(b[0], b[1], True, False, reverse)]
 
     def estimate(self, equals: Sequence[Any] = (), conditions: Sequence[Tuple[str, Any]] = ()) -> int:
         b = self.bounds(equals, conditions)
-        return 0 if b is None else self.index.estimate_range(b[0], b[1], True, False)
+        if b is None:
+            return 0
+        with self.latch:
+            return self.index.estimate_range(b[0], b[1], True, False)
 
     def describe(self) -> dict:
         return {"name": self.name, "table": self.defn.table, "columns": list(self.columns),
@@ -263,6 +282,7 @@ class IndexManager:
         self.directory = str(directory)
         self.fsync = fsync
         self.policy = policy or IndexSelectionPolicy()
+        self.latch = nullcontext()                         # set by a transaction-enabled database
         self._by_name: Dict[str, ManagedIndex] = {}
         self._by_table: Dict[str, List[ManagedIndex]] = {}
         # called as on_change("set", name) / on_change("drop", name) whenever a definition changes,
@@ -290,6 +310,7 @@ class IndexManager:
         return {n: m.defn.to_dict() for n, m in self._by_name.items()}
 
     def _register(self, m: ManagedIndex) -> None:
+        m.latch = self.latch
         self._by_name[m.name] = m
         self._by_table.setdefault(m.defn.table, []).append(m)
 
@@ -307,7 +328,7 @@ class IndexManager:
 
     def _new_structure(self, defn: IndexDef) -> Index:
         if defn.kind == "btree":
-            tree = BPlusTree.create(self.pool, defn.unique, defn.name)
+            tree = BPlusTree.create(self.pool, defn.unique and not defn.versioned, defn.name)
             defn.meta_page = tree.meta_page_id
             return tree
         return LSMTree(self._lsm_dir(defn.name), fsync=self.fsync, name=defn.name, **defn.options)
@@ -322,10 +343,15 @@ class IndexManager:
     @staticmethod
     def _populate(m: ManagedIndex, table) -> None:
         entries: List[Entry] = []
-        for rid, row in table.scan():
+        live = set()                                   # a versioned table may repeat a key in old versions only
+        for rid, row in (table.scan_versions() if table.versioned else table.scan()):
             k = m.codec.key_for_row(row)
             if k is not None:
                 entries.append((k, m.rid_bytes(rid)))
+                if m.unique and table.versioned and table.is_live(rid):
+                    if k in live:
+                        raise DuplicateKeyError(f"duplicate key in unique index {m.name!r}")
+                    live.add(k)
         entries.sort()
         m.index.bulk_load(entries)
 
@@ -356,7 +382,7 @@ class IndexManager:
             raise IndexOperationError("a unique index must be a B+ Tree")
         defn = IndexDef(name, table_name, columns, kind, unique,
                         RidCodec.kind_for_layout(table.layout_name), options=dict(options),
-                        decision=decision.to_dict())
+                        decision=decision.to_dict(), versioned=table.versioned)
         structure = self._new_structure(defn)
         m = ManagedIndex(defn, structure, codec, RidCodec(defn.rid_kind))
         try:
@@ -368,8 +394,10 @@ class IndexManager:
         self._changed("set", m.name)
         return m
 
-    def open(self, defn: IndexDef, table, rebuild: bool = False) -> ManagedIndex:
-        """Attach a persisted index to its table; rebuild it from the rows if asked to or if it cannot be read."""
+    def open(self, defn: IndexDef, table, rebuild: bool = False, release: bool = True) -> ManagedIndex:
+        """Attach a persisted index to its table; rebuild it from the rows if asked to or if it cannot be read.
+        `release=False` leaves the pages of the old structure alone: after a crash of a transactional
+        database they may be stale and point at pages that now belong to a recovered table."""
         if not rebuild:
             try:
                 m = self._make(defn, table, self._open_structure(defn))
@@ -377,12 +405,12 @@ class IndexManager:
                 return m
             except Exception:                                   # unreadable index: rebuild below
                 pass
-        return self._rebuilt(defn, table)
+        return self._rebuilt(defn, table, release)
 
-    def _rebuilt(self, defn: IndexDef, table) -> ManagedIndex:
+    def _rebuilt(self, defn: IndexDef, table, release: bool) -> ManagedIndex:
         try:                                                    # release the old structure if it still can be
-            old = self._open_structure(defn)
-            old.drop()
+            if release:
+                self._open_structure(defn).drop()
         except Exception:
             pass
         if defn.kind == "lsm":

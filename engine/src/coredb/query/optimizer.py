@@ -83,7 +83,7 @@ def residual_filters(predicates, alias, accesses):
 def column_distinct(db, source, columns):
     """Use available index metadata, with a conservative fallback for unknown NDV."""
     table = db.table(source.table)
-    n = table.count()
+    n = table.estimated_count()
     estimates = {name: max(1, math.sqrt(n)) for name in columns}
     if table.layout_name == "dsm":
         for name in columns:
@@ -94,8 +94,9 @@ def column_distinct(db, source, columns):
     for index in db.indexes.for_table(source.table):
         if len(index.columns) != 1 or index.columns[0] not in estimates:
             continue
-        distinct = index.index.entry_count if index.unique else (
-            index.index.statistics().get("distinct_keys") if index.kind == "btree" else None)
+        with index.latch:
+            distinct = index.index.entry_count if index.unique else (
+                index.index.statistics().get("distinct_keys") if index.kind == "btree" else None)
         if distinct is not None:
             estimates[index.columns[0]] = max(1, distinct)
     return {(source.name, name): count for name, count in estimates.items()}
@@ -103,7 +104,7 @@ def column_distinct(db, source, columns):
 
 def choose_access(db, source, predicates, columns, options, decisions):
     table = db.table(source.table)
-    n = table.count()
+    n = table.estimated_count()
     width = max(1, len(columns))
     scan_pages = (1 + sum(table.column_stats(c)["pages"] for c in columns)
                   if table.layout_name == "dsm" else max(1, table.page_count()))

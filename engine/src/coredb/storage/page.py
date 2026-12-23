@@ -15,4 +15,5 @@ class PageType(IntEnum):
     BTREE_LEAF = 7
     OBJECT_HEAD = 8
     OBJECT_DATA = 9
+    NSM_VERSIONED = 10
 

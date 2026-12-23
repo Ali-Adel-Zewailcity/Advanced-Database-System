@@ -25,6 +25,8 @@ class StorageLayout(ABC):
     @abstractmethod
     def open(cls, pool, schema: Schema, header_page_id: int) -> "StorageLayout": ...
 
+    versioned = False                # True for MVCC tables (see coredb.api.versioned_table)
+
     @abstractmethod
     def insert(self, row: Sequence) -> Any: ...
 
@@ -38,6 +40,15 @@ class StorageLayout(ABC):
         """Read only the requested attributes, in the requested order."""
         row = self.get(rid)
         return tuple(row[self.schema.index(name)] for name in columns)
+
+    def fetch(self, rids: Iterable[Any], columns: Optional[Sequence[str]] = None) -> Iterator[Tuple[Any, Tuple]]:
+        """(rid, tuple) for record ids found in an index; versioned tables skip invisible versions."""
+        for rid in rids:
+            yield rid, self.get(rid) if columns is None else self.get_projected(rid, columns)
+
+    def estimated_count(self) -> int:
+        """A cheap row count for cost estimates."""
+        return self.count()
 
     @abstractmethod
     def update(self, rid: Any, row: Sequence) -> Any:

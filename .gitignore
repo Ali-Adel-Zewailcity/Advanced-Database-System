@@ -1,6 +1,7 @@
 __pycache__/
 *.egg-info/
 *.db
+*.wal
 .pytest_cache/
 quality/analysis/results/*.json
 dist/

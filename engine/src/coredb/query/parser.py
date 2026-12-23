@@ -8,8 +8,8 @@ from decimal import Decimal
 from ..catalog.types import Column
 from ..errors import ParameterError, QuerySyntaxError
 from .ast import (AlterTable, CreateIndex, CreateTable, Delete, Drop, Expr, ForeignKey,
-                  Insert, Item, Join, Order, Query, Select, Source, Statement, Truncate,
-                  Update, column, literal)
+                  Insert, Item, Join, Order, Query, Select, Source, Statement, TransactionControl,
+                  Truncate, Update, column, literal)
 from .lexer import tokenize
 
 
@@ -160,6 +160,11 @@ class Parser:
                     statement = AlterTable(table, "drop_column", self.name())
             else:
                 self.error("expected ADD or DROP")
+        elif kind == "IDENT" and self.token.value in ("BEGIN", "COMMIT", "ROLLBACK"):
+            # Only special at the start of a statement, so tables and columns may still use these names.
+            statement = TransactionControl(self.name())
+            if self.token.kind == "IDENT" and self.token.value in ("TRANSACTION", "WORK"):
+                self.pos += 1
         else:
             self.error("expected a SQL statement")
         self.accept(";")

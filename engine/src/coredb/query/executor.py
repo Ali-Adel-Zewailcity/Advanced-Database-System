@@ -68,8 +68,8 @@ class QueryExecutor:
                     for access in accesses[1:]:
                         matches.intersection_update(access.rids())
                     rids = [rid for rid in rids if rid in matches]
-                for rid in rids:
-                    yield table.get_projected(rid, columns)
+                for _, row in table.fetch(rids, columns):
+                    yield row
 
         def produce():
             stream = scanned()

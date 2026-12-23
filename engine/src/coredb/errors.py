@@ -98,3 +98,27 @@ class ParameterError(QueryError):
 
 class ConstraintError(SchemaError):
     """Primary-key or foreign-key constraint violation."""
+
+
+class DuplicatePrimaryKeyError(ConstraintError, DuplicateKeyError):
+    """A row with the same primary key already exists."""
+
+
+class TransactionError(DBError):
+    """Transaction or recovery operation failure."""
+
+
+class TransactionStateError(TransactionError):
+    """Invalid transaction state transition."""
+
+
+class DeadlockError(TransactionError):
+    """A transaction was selected as a deadlock victim."""
+
+
+class SerializationError(TransactionError):
+    """A transaction conflicts with a serialization constraint."""
+
+
+class LockTimeoutError(TransactionError):
+    """A transaction lock request timed out."""
