@@ -1503,17 +1503,35 @@ table handle resolves the corresponding table in the current version.
 
 | Isolation | Read visibility | Write conflict |
 |---|---|---|
-| read committed | Latest committed generation per statement, then own writes | Take a database X lock before evaluating the mutation. Separate reads can change. |
-| repeatable read | Private generation from BEGIN, including old rows after deletes | Abort stale snapshots on first write, even for unrelated changes. |
+| read committed | Latest committed generation per statement, then own writes | Lock the target key before evaluation. Refresh after waiting and overlay own edits. |
+| repeatable read | Private generation from BEGIN, including old rows after deletes | Reject a superseded target key, including delete and reinsert. Reject stale broad writes. |
 | serializable | S on first read, held to end | Upgrade to X on write. A cycle aborts its closing requester. |
 
-The version unit is the entire paged store. Rows inherit their generation's
-creator and lifetime. A delete means absence in the successor version. Older
-versions, their index entries and object pages remain in the reader's private
-copy until completion. A writer's temporary files are disposable until WAL
-publication. Normal rollback discards them. A hard process exit can leave
-orphaned .coredb-* working directories, disposable with all handles stopped.
-One writer, database-size copies and a growing WAL favor small instructional
+For read committed and repeatable read, `TransactionManager.mutate(statement, options)`
+recognizes single-row INSERT with an explicit integer key, and UPDATE or DELETE
+with a single integer primary key equality. Key changes, object tables, ranges,
+DDL, explicit table mutations and serializable writers take a database X lock.
+A point writer takes an intent exclusive (IX) database lock and X on the key.
+IX permits other IX holders, conflicts with S and X, and upgrades to X for a
+broader write. All locks survive until commit or abort.
+
+`Transaction.point_writes` identifies this mode. Its ordered `edits` record
+before and after values. Each `RowVersion` in `history.chains` carries a creator,
+a half-open generation interval and a tuple or delete tombstone. Version zero
+denotes the baseline heap image. `visible(snapshot)` tests the interval.
+Only durable changes enter history. `History.validate(key, snapshot)` prevents
+stale writes even if a row changed back to its original value. A broad commit
+sets a conservative conflict boundary. The oldest repeatable reader controls
+reclamation. On restart no readers survive and the recovered heap is the baseline.
+
+Native private copies preserve joins, index lookups and old values. If another
+writer commits first, publication replays each edit in order against a fresh
+copy using the primary index to resolve moving RIDs. Uniqueness and foreign
+keys are checked again. The gate serializes physical publication through the WAL.
+Repeatable read allows write skew across disjoint keys. Choose serializable for
+cross-row business invariants. A hard process exit can leave orphaned .coredb-*
+working directories, disposable with all handles stopped.
+Database-size copies and a growing WAL favor small instructional
 datasets. Direct storage, table and object methods outside a transaction are
 single-threaded maintenance/bulk-load APIs. Use SQL/ORM or an explicit
 transaction for concurrent or durable writes. Never retain raw index, object,

@@ -148,3 +148,86 @@ def test_unwrapped_table_write_cannot_clobber_active_writer(stock):
         with pytest.raises(TransactionError):
             worker.submit(lambda: table.insert((2, 7))).result()
     assert qty(stock) == 6
+
+
+@pytest.mark.parametrize("level", ["read committed", "repeatable read"])
+def test_independent_rows_can_overlap_and_rebase_both_indexes(stock, level):
+    db = stock
+    db.execute("INSERT INTO stock VALUES (2, 20)")
+    with ThreadPoolExecutor(1) as worker, db.transaction(level) as tx:
+        db.execute("UPDATE stock SET qty = 11 WHERE id = 1")
+        assert tx.point_writes
+        worker.submit(db.execute, "UPDATE stock SET qty = 22 WHERE id = 2").result(3)
+        assert db.execute("SELECT * FROM stock ORDER BY id").rows == [
+            (1, 11),
+            (2, 20 if level == "repeatable read" else 22),
+        ]
+    assert db.execute("SELECT * FROM stock ORDER BY id").rows == [(1, 11), (2, 22)]
+    for n in [11, 22]:
+        assert len(db.indexes.get("by_qty").rids_for((n,))) == 1
+    assert not db.transaction_manager.history.chains
+
+
+def test_reinsert_same_value_rejects_old_writer_and_keeps_tombstone(stock):
+    db = stock
+    history = db.transaction_manager.history
+    with ThreadPoolExecutor(1) as worker:
+        tx = db.begin("repeatable read")
+        worker.submit(db.execute, "DELETE FROM stock WHERE id = 1").result(3)
+        worker.submit(db.execute, "INSERT INTO stock VALUES (1,10)").result(3)
+        old, tombstone, latest = history.chains["stock", 1]
+        assert old.visible(tx.snapshot_ts) and old.data == latest.data == (1, 10)
+        assert tombstone.data is None and tombstone.ended == latest.born
+        assert latest.creator != tombstone.creator
+        assert qty(db) == 10
+        with pytest.raises(SerializationError):
+            db.execute("UPDATE stock SET qty = 15 WHERE id = 1")
+    assert tx.state == "ABORTED" and not history.chains
+
+
+def test_disjoint_inserts_do_not_bypass_unique_index(stock):
+    db = stock
+    db.create_index("stock", "qty", name="unique_qty", unique=True)
+    with ThreadPoolExecutor(1) as worker:
+        tx = db.begin()
+        db.execute("INSERT INTO stock VALUES (2, 20)")
+        worker.submit(db.execute, "INSERT INTO stock VALUES (3, 20)").result(3)
+        from coredb.errors import DBError
+
+        with pytest.raises(DBError):
+            db.commit()
+    assert tx.state == "ABORTED"
+    assert db.execute("SELECT * FROM stock ORDER BY id").rows == [(1, 10), (3, 20)]
+
+
+def test_row_lock_deadlock_rolls_back_victim_and_frees_graph(stock):
+    db = stock
+    db.execute("INSERT INTO stock VALUES (2,20)")
+    barrier = Barrier(2)
+
+    def change(first):
+        try:
+            with db.transaction() as txn:
+                for key in (first, 3 - first):
+                    db.execute("UPDATE stock SET qty = qty - 1 WHERE id = ?", [key])
+                    if key == first:
+                        barrier.wait(timeout=3)
+        except DeadlockError:
+            assert txn.state == "ABORTED"
+        return txn.state
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(change, [1, 2])) == ["ABORTED", "COMMITTED"]
+    assert db.execute("SELECT * FROM stock ORDER BY id").rows == [(1, 9), (2, 19)]
+    locks = db.transaction_manager.locks
+    assert len(locks.last_cycle) == 3 and not locks.holders and not locks.graph
+
+
+def test_promotion_to_range_replays_prior_edits(stock):
+    db = stock
+    with ThreadPoolExecutor(1) as worker, db.transaction() as tx:
+        db.execute("UPDATE stock SET qty = 3 WHERE id = 1")
+        worker.submit(db.execute, "INSERT INTO stock VALUES (2, 20)").result(3)
+        db.execute("UPDATE stock SET qty = qty + 1")
+        assert not tx.point_writes
+    assert db.execute("SELECT * FROM stock ORDER BY id").rows == [(1, 4), (2, 21)]

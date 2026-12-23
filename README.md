@@ -44,8 +44,9 @@ with Database("ledger.db") as db:
 Share a single Database handle per file among threads. SQL BEGIN, COMMIT and
 ROLLBACK or the Python context manager delimit transactions. Each mutation
 otherwise autocommits. Read committed uses the latest completed statement
-snapshot. Repeatable read snapshots the whole database at begin and rejects
-stale promotions. Serializable uses strict shared and exclusive locks.
+snapshot. Point writes on integer primary keys use row locks and version checks.
+Repeatable read pins a snapshot at begin and rejects stale changes to the same
+key. Broader changes take a database write lock. Serializable uses strict shared and exclusive locks.
 Applications should retry an aborted deadlock victim from the beginning.
 Direct storage methods outside transactions are for offline bulk maintenance.
 Keep the database, .idx, .wal and .checkpoint files together. Recovery is

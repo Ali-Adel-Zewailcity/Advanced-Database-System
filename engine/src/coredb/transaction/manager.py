@@ -1,16 +1,17 @@
-"""Database-granularity multiversion control over native paged stores."""
+"""Row and snapshot multiversion control over native paged stores."""
 
 import shutil
 import tempfile
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
 from ..errors import SerializationError, TransactionError
 from .locks import LockManager
+from .rows import Edit, History, lookup, point_key
 from .recovery import Journal, files
 
 
@@ -36,6 +37,8 @@ class Transaction:
     commit_ts: int | None = None
     last_lsn: int = 0
     writing: bool = False
+    point_writes: bool = False
+    edits: list[Edit] = field(default_factory=list)
     base: Generation | None = None
     version: object = None
     workspace: object = None
@@ -54,6 +57,7 @@ class TransactionManager:
         self.generation = 0
         self.committed = Generation(0, 0)
         self.active = {}
+        self.history = History()
         self.closed = False
 
     @property
@@ -109,6 +113,48 @@ class TransactionManager:
             self.abort(txn)
             raise
 
+    def _refresh(self, txn):
+        """Merge private row changes into the latest native store under the gate."""
+        if txn.base is self.committed:
+            return
+        if txn.version is not None:
+            txn.version.close()
+            txn.workspace.cleanup()
+            txn.workspace = txn.version = None
+        self._snapshot(txn)
+        for edit in txn.edits:
+            edit.apply(txn.version)
+
+    def mutate(self, statement, options):
+        from ..query.statements import execute_statement
+
+        txn = self.current
+        self._check(txn)
+        if txn.isolation != "serializable" and (not txn.writing or txn.point_writes):
+            # Broad writes go directly to X, avoiding needless IX upgrade cycles.
+            # Recheck after waiting in case DDL changed the primary key.
+            with self.gate:
+                key = point_key(self.live, statement)
+            if key is not None:
+                self.lock(("database",), "IX")
+                with self.gate:
+                    key = point_key(self.live, statement)
+            if key is not None:
+                self.lock(("row", *key))
+                with self.gate:
+                    if txn.isolation == "repeatable read":
+                        self.history.validate(key, txn.snapshot_ts)
+                    else:
+                        self._refresh(txn)
+                    txn.writing = txn.point_writes = True
+                _, before = lookup(txn.version, key)
+                result = execute_statement(txn.version, statement, options)
+                if result.rowcount:
+                    _, after = lookup(txn.version, key)
+                    txn.edits.append(Edit(key, before, after))
+                return result
+        return execute_statement(self.view(True), statement, options)
+
     def view(self, write=False):
         txn = self.current
         if self.closed:
@@ -117,26 +163,28 @@ class TransactionManager:
             if write and self.active:
                 raise TransactionError("use a transaction for concurrent table writes")
             return self.live
-        if write and not txn.writing:
+        if write and (not txn.writing or txn.point_writes):
             self.lock(("database",), "X")
             with self.gate:
-                if txn.version is None:
-                    self._snapshot(txn)
-                elif not txn.base.visible(self.generation):
+                if (
+                    txn.isolation == "repeatable read"
+                    and txn.base is not self.committed
+                ):
                     self.abort(txn)
                     raise SerializationError(
                         "snapshot was superseded by another writer"
                     )
+                self._refresh(txn)
                 txn.writing = True
+                txn.point_writes = False
         elif txn.isolation == "serializable":
             self.lock(("database",), "S")
+        elif txn.point_writes and txn.isolation == "read committed":
+            with self.gate:
+                self._refresh(txn)
         if txn.version is None:
             txn.snapshot_ts = self.generation
-        if txn.version is not None and (
-            txn.writing or txn.base.visible(txn.snapshot_ts)
-        ):
-            return txn.version
-        return self.live
+        return txn.version if txn.version is not None else self.live
 
     def _release(self, txn):
         try:
@@ -146,6 +194,16 @@ class TransactionManager:
                 txn.workspace.cleanup()
         finally:
             self.active.pop(txn.transaction_id)
+            self.history.collect(
+                min(
+                    (
+                        other.snapshot_ts
+                        for other in self.active.values()
+                        if other.isolation == "repeatable read"
+                    ),
+                    default=self.generation,
+                )
+            )
             self.session.txn = None
             self.locks.release_all(txn.transaction_id)
 
@@ -154,6 +212,8 @@ class TransactionManager:
         with self.gate:
             try:
                 if txn.writing:
+                    if txn.point_writes:
+                        self._refresh(txn)
                     txn.version.close()
                     self.live.close()
                     try:
@@ -166,6 +226,7 @@ class TransactionManager:
                     finally:
                         if txn.state == "COMMITTED":
                             self.generation += 1
+                            self.history.publish(txn, self.generation)
                             self.committed.ended = self.generation
                             self.committed = Generation(
                                 txn.transaction_id, self.generation

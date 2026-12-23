@@ -538,9 +538,11 @@ class Database:
             elif params is not None:
                 raise ParameterError("parameters can only be supplied to SQL text")
             write = not isinstance(statement, Query)
-            if write and not manager.current:
+            if write:
+                if manager.current:
+                    return manager.mutate(statement, options)
                 with self.transaction():
-                    return execute_statement(manager.view(True), statement, options)
+                    return manager.mutate(statement, options)
             # Never sleep on a database lock while holding the publication latch.
             manager.view(write)
             with manager.gate:

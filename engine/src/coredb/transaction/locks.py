@@ -25,7 +25,7 @@ class LockManager:
                     edges[tid] = {
                         other
                         for other, held in self.holders[key].items()
-                        if other != tid and "X" in (mode, held)
+                        if other != tid and (mode != held or mode == "X")
                     }
                     if i:
                         edges[tid].add(queue[i - 1][0])
@@ -47,11 +47,14 @@ class LockManager:
         return []
 
     def acquire(self, tid, key, mode="X", timeout=10):
-        if mode not in ("S", "X"):
-            raise TransactionError("lock mode must be S or X")
+        if mode not in ("S", "X", "IX"):
+            raise TransactionError("lock mode must be S, IX or X")
         with self.condition:
             if self.holders[key].get(tid) in ("X", mode):
                 return
+            if tid in self.holders[key]:
+                # S + IX must cover both the original read and the new write.
+                mode = "X"
             deadline = monotonic() + timeout
             request = (tid, mode)
             queue = self.queues[key]
