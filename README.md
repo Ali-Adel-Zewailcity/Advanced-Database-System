@@ -26,6 +26,7 @@ and replaces the leader. The last line should be `Reopen checks passed`.
 
 * [Final technical report](quality/reports/Final-Report.pdf) covers design, timings, limitations, ownership evidence and reproduction.
 * [Test output](quality/analysis/results/tests.txt), [demo transcript](quality/analysis/results/demo.txt), [raw results](quality/analysis/results/) and [figures](quality/analysis/results/figures/) record the measured runs.
+* [Retail dashboard](applications/README.md#retail-dashboard) starts with `python -m applications.dashboard` at `http://127.0.0.1:8765/`. The default store is temporary.
 * [Retail commands](applications/README.md) cover both stores, sample data and semantic search.
 * [Cluster design](quality/reports/topology.md) and [engine reference](engine/README.md#transactional-database-interface) describe persistence, isolation, Raft and vector search.
 

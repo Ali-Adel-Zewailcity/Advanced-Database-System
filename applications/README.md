@@ -81,3 +81,27 @@ It limits inputs to 256 tokens, masks padding, sums token outputs and L2
 normalizes each vector. Dividing by the number of tokens before normalization
 would give the same direction. Use an AVX2-capable x86 CPU for the selected
 model artifact. Offline sample queries require no inference libraries.
+
+## Retail dashboard
+
+From the repository root with the same Python environment, run
+
+```bash
+python -m applications.dashboard
+```
+
+Open **http://127.0.0.1:8765/**. The default disposable shop starts with
+12 sales, an open return and a purchase awaiting delivery. Choose **New
+order**, add products, then ship and deliver the new sale. Its **Return**
+button opens a request. In **Returns**, approve and complete it. In
+**Purchasing**, receive part or all of an order. **Inventory** supports
+literal filtering or semantic ranking with a price cap. Try the offline
+phrase `a bag for a mountain hike`. New phrases use the encoder.
+
+Use `--backend sqlite` for the comparison store, `--port 8776` for a
+different port, or `--database coredb.db` to work with a seeded persistent
+store. Stop the CLI and other users of that store first. Edits to persistent
+stores take effect immediately. Ctrl+C shuts down the server. Temporary
+demo data is discarded. The dashboard is a local single-user tool. It
+accepts only loopback requests using its own host and port, runs one request
+at a time and has no remote authentication or payment processing.

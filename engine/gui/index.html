@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>CoreDB · Retail desk</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <svg
+          viewBox="0 0 36 36"
+          width="35"
+          height="35"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="3"
+        >
+          <path d="M18 3 33 11 18 19 3 11Z" fill="currentColor" />
+          <path d="m3 18 15 8 15-8M3 25l15 8 15-8" />
+        </svg>
+        CoreDB
+      </div>
+      <small>Retail workspace</small>
+      <nav id="nav"></nav>
+      <div class="connection">
+        <strong id="backend"></strong><span id="mode"></span>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <div>
+          <small id="eyebrow">Operations</small>
+          <h1 id="title">Orders</h1>
+        </div>
+        <button class="primary" id="new" disabled>+ New order</button>
+      </header>
+      <section id="overview"></section>
+      <section class="panel">
+        <div id="tools"></div>
+        <div class="scroll">
+          <table>
+            <thead id="head"></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <div id="foot"></div>
+      </section>
+      <p id="error" role="alert"></p>
+    </main>
+    <dialog aria-labelledby="heading">
+      <form id="form">
+        <div class="row">
+          <h2 id="heading"></h2>
+          <button type="button" id="dismiss" aria-label="Close">×</button>
+        </div>
+        <div id="fields"></div>
+        <p id="problem" role="alert"></p>
+        <div class="row">
+          <span id="total"></span
+          ><button class="primary" id="confirm" type="submit"></button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>
