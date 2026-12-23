@@ -95,7 +95,7 @@ class Node:
         granted = (
             current == term
             and self.state["vote"] in (None, candidate)
-            and last >= self._last()
+            and tuple(last) >= self._last()
         )
         if granted:
             self.elapsed = 0
@@ -209,6 +209,20 @@ def serve(pipe, root, identity, members, shards):
             if method == "close":
                 break
             try:
+                if method not in {
+                    "status",
+                    "tick",
+                    "vote",
+                    "elect",
+                    "propose",
+                    "packet",
+                    "append",
+                    "advance",
+                    "rows",
+                    "nearest",
+                    "_observe",
+                }:
+                    raise ValueError("unknown RPC")
                 result = getattr(node, method)(*args)
                 pipe.send((True, result))
             except ValueError as exc:

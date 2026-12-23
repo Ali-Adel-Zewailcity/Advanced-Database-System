@@ -1539,9 +1539,14 @@ buffer or disk handles across a commit. Use one process per database path.
 
 ### Distributed database
 
-`coredb.distributed.Cluster(root, members=3, shards=2, timeout=10)` starts local
-worker processes, elects a leader and owns their private pipe addresses.
-Use a context manager or `close()`. One caller serializes requests.
+`coredb.distributed.Cluster(root, members=3, shards=2, timeout=10, *, transport="pipe", interval=None)` starts local
+worker processes, elects a leader and owns their connections. Select `"tcp"`
+for length-framed loopback TCP sockets. `addresses` stores current endpoints.
+A positive `interval` in seconds runs a background heartbeat and election
+monitor. Public requests share a reentrant lock. Use a context manager or
+`close()`. `isolate(node)` drops coordinator traffic to a live worker and
+`heal(node)` resumes replication. `reachable` lists routable IDs and `isolated`
+lists blocked IDs. See [topology](../quality/reports/topology.md).
 `shard(key)` maps an unsigned 63-bit ID by modulo. `commit(changes, request_id=None)`
 takes a mapping of IDs to JSON values (at most 3000 encoded bytes), with None
 for deletion. It returns the committed log position. Set a unique string request
@@ -1564,8 +1569,8 @@ conflicts. `advance(matches)` requires a majority for a current-term entry.
 cross-shard mutations and election no-ops. Term, vote, log and commit are
 atomically replaced before acknowledgment. The CoreDB progress row advances in
 the same transaction as the batch, so startup replays just the missing suffix.
-Membership and routing are static, the log is rewritten in full, and time
-advances on coordinator calls. No background network election is assumed.
+Membership and routing are static, the log is rewritten in full, and the trusted
+coordinator advances time on request or through its optional monitor.
 
 ### Exact cosine search
 

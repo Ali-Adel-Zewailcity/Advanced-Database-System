@@ -77,3 +77,66 @@ def test_minority_election_and_static_topology(tmp_path):
         assert cluster.read() == {1: False, 2: "ok"}
     with pytest.raises(ValueError):
         Cluster(tmp_path, shards=3)
+
+
+def wait_for_election(c, old):
+    import time
+
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if c.leader not in (None, old) and c.status(c.leader)["role"] == "leader":
+            return
+        time.sleep(0.01)
+    pytest.fail("coordinator did not elect a new leader while idle")
+
+
+def test_tcp_automatic_election_partition_heal_and_false_majority(tmp_path):
+    with Cluster(tmp_path, transport="tcp", interval=0.02) as c:
+        assert len(set(c.addresses.values())) == 3
+        old = c.leader
+        c.commit({1: "start", 2: "start"})
+        c.isolate(old)
+        assert c.workers[old][1].is_alive()
+        with pytest.raises(Unavailable):
+            c.replica(old)
+        wait_for_election(c, old)
+        c.commit({1: "new", 2: "new"}, "after_partition")
+        follower = next(n for n in c.reachable if n != c.leader)
+        c.isolate(follower)
+        with pytest.raises(Unavailable):
+            c.read()
+        with pytest.raises(Unavailable):
+            c.commit({1: "uncertain", 2: "uncertain"})
+        assert c.replica(c.leader) == {1: "new", 2: "new"}
+        c.heal(old)
+        c.heal(follower)
+        c.commit({1: "resolved", 2: "resolved"})
+        for node in c.reachable:
+            assert c.replica(node) == {1: "resolved", 2: "resolved"}
+        assert c.status(old)["role"] == "follower"
+        assert c.read(1) == "resolved"
+    assert not c._thread.is_alive() and not c.workers
+
+
+def test_tcp_unexpected_leader_exit_during_idle_and_concurrent_clients(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with Cluster(tmp_path, transport="tcp", interval=0.015) as c:
+        old = c.leader
+        c.workers[old][1].terminate()
+        wait_for_election(c, old)
+        with ThreadPoolExecutor(4) as pool:
+            positions = list(
+                pool.map(lambda i: c.commit({i: {"vector": [i, 1]}}), range(8))
+            )
+        assert len(set(positions)) == 8
+        c.start(old)
+        assert c.replica(old) == c.read()
+        assert c.nearest([0, 1], 1) == [(0, 1.0)]
+        follower = next(n for n in c.workers if n != c.leader)
+        c.workers[follower][1].terminate()
+        c.workers[follower][1].join()
+        c.commit({1: None})
+        assert 1 not in c.read()
+        with pytest.raises(ValueError):
+            c.commit({}, request_id="")

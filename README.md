@@ -68,7 +68,9 @@ if __name__ == "__main__":
 Run this as a script under a main guard. Workers 0, 1 and 2 use local pipes,
 separate node directories and no public ports. Reopening the same directory
 restarts the static membership and replays committed progress. One coordinator
-advances election time on demand. A majority must confirm a leader read or
+advances election time on demand. Pass `transport="tcp", interval=0.02` to
+use local TCP sockets with automatic elections and idle heartbeats.
+Call `cluster.isolate(node)` and `cluster.heal(node)` to test partitions. A majority must confirm a leader read or
 commit. A timeout can have an uncertain outcome. Use the same idempotency key
 on retry. The replicated customer receipt batch is a separate transaction from
 the local retail checkout. There is no distributed SQL planner.
