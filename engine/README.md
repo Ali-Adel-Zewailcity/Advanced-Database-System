@@ -1479,8 +1479,11 @@ change before installing it and forces COMMIT before acknowledging it.
 `recover()` analyzes the tail after the last quiescent END, reconstructs
 transaction states and earliest dirty offsets, repeats history from the first
 recLSN and undoes incomplete writes backwards with durable CLRs. Exact block
-comparison supplies idempotence in place of an embedded pageLSN. The single
-writer and forced pages make the dirty table empty at every END.
+comparison supplies idempotence in place of an embedded pageLSN. Serialized publication and forced pages make the dirty table empty at every END.
+If live recovery is itself interrupted, `TransactionManager.needs_recovery`
+blocks further reads, commits and checkpoints. End the sessions, close the
+database and reopen to replay the unfinished tail. A complete record with a
+bad checksum raises `CorruptDatabaseError` without truncating that record.
 `failpoint(phase)` is an injectable callback for process termination tests.
 
 ### Transactional database interface
@@ -1571,6 +1574,12 @@ atomically replaced before acknowledgment. The CoreDB progress row advances in
 the same transaction as the batch, so startup replays just the missing suffix.
 Membership and routing are static, the log is rewritten in full, and the trusted
 coordinator advances time on request or through its optional monitor.
+
+`distributed.transport.pair(timeout)` creates two connected loopback
+`Channel` instances. `send(value)`, `poll(timeout)`, `recv()` and `close()`
+implement the request and response interface. The server dispatches only
+the defined RPC methods. The current endpoint and node ID map is diagnostic.
+The coordinator serializes monitor traffic with client operations.
 
 ### Exact cosine search
 

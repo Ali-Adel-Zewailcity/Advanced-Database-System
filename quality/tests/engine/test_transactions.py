@@ -231,3 +231,46 @@ def test_promotion_to_range_replays_prior_edits(stock):
         db.execute("UPDATE stock SET qty = qty + 1")
         assert not tx.point_writes
     assert db.execute("SELECT * FROM stock ORDER BY id").rows == [(1, 4), (2, 21)]
+
+
+def test_interrupted_undo_blocks_reads_and_another_writer_checkpoint(stock):
+    from threading import Event
+
+    db = stock
+    db.execute("INSERT INTO stock VALUES (2,20)")
+    path = db.transaction_manager.path
+    ready, resume = Event(), Event()
+
+    def unrelated():
+        with pytest.raises(TransactionError, match="recovery interrupted"):
+            with db.transaction():
+                db.execute("UPDATE stock SET qty=22 WHERE id=2")
+                ready.set()
+                assert resume.wait(5)
+
+    def interrupt(phase):
+        if phase in ("before_commit", "during_undo"):
+            raise InterruptedError(phase)
+
+    with ThreadPoolExecutor(1) as pool:
+        queued = pool.submit(unrelated)
+        try:
+            assert ready.wait(5)
+            db.transaction_manager.journal.failpoint = interrupt
+            with pytest.raises(InterruptedError, match="during_undo"):
+                db.execute("UPDATE stock SET qty=11 WHERE id=1")
+            with pytest.raises(TransactionError, match="recovery interrupted"):
+                qty(db)
+            with pytest.raises(TransactionError, match="recovery interrupted"):
+                db.begin()
+        finally:
+            resume.set()
+        queued.result(5)
+    db.close()
+    with Database(path) as reopened:
+        assert reopened.execute("SELECT * FROM stock ORDER BY id").rows == [
+            (1, 10),
+            (2, 20),
+        ]
+        assert len(reopened.indexes.get("by_qty").rids_for((10,))) == 1
+        assert reopened.last_recovery["records"] > 0

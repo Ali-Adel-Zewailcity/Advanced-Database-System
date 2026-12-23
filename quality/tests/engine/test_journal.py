@@ -30,3 +30,16 @@ def test_interrupted_publish_and_undo(dbfile, phase):
     with journal.log.open("ab") as f:
         f.write(b"xyz")
     assert Journal(live).recover()["records"] == 0
+
+
+def test_checksum_error_does_not_discard_a_complete_frame(dbfile):
+    from coredb.errors import CorruptDatabaseError
+
+    journal = Journal(dbfile)
+    journal.append("BEGIN", 1)
+    raw = bytearray(journal.log.read_bytes())
+    raw[-1] ^= 1
+    journal.log.write_bytes(raw)
+    with pytest.raises(CorruptDatabaseError, match="checksum"):
+        journal.recover()
+    assert journal.log.read_bytes() == raw and not journal.master.exists()

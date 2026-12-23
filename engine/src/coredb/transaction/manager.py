@@ -59,10 +59,26 @@ class TransactionManager:
         self.active = {}
         self.history = History()
         self.closed = False
+        self.needs_recovery = False
 
     @property
     def current(self):
         return getattr(self.session, "txn", None)
+
+    def _ready(self):
+        if self.needs_recovery:
+            raise TransactionError(
+                "recovery interrupted, close all sessions and reopen"
+            )
+        if self.closed:
+            raise TransactionError("closed database")
+
+    def _reopen(self):
+        try:
+            self.live = self.factory(self.path)
+        except BaseException:
+            self.needs_recovery = True
+            raise
 
     def _snapshot(self, txn):
         # Copy clean files, including the index manifests, so opening a
@@ -78,7 +94,7 @@ class TransactionManager:
                 dest.parent.mkdir(exist_ok=True, parents=True)
                 shutil.copyfile(source, dest)
         finally:
-            self.live = self.factory(self.path)
+            self._reopen()
         txn.version = self.factory(target)
         txn.base = self.committed
         txn.snapshot_ts = self.generation
@@ -88,8 +104,9 @@ class TransactionManager:
         if level not in ("read committed", "repeatable read", "serializable"):
             raise TransactionError("unsupported isolation level")
         with self.gate:
-            if self.closed or self.current:
-                raise TransactionError("closed database or nested transaction")
+            self._ready()
+            if self.current:
+                raise TransactionError("nested transaction")
             txn = Transaction(uuid4().int, level, time.time_ns(), self.generation)
             self.active[txn.transaction_id] = self.session.txn = txn
             try:
@@ -115,6 +132,7 @@ class TransactionManager:
 
     def _refresh(self, txn):
         """Merge private row changes into the latest native store under the gate."""
+        self._ready()
         if txn.base is self.committed:
             return
         if txn.version is not None:
@@ -134,14 +152,17 @@ class TransactionManager:
             # Broad writes go directly to X, avoiding needless IX upgrade cycles.
             # Recheck after waiting in case DDL changed the primary key.
             with self.gate:
+                self._ready()
                 key = point_key(self.live, statement)
             if key is not None:
                 self.lock(("database",), "IX")
                 with self.gate:
+                    self._ready()
                     key = point_key(self.live, statement)
             if key is not None:
                 self.lock(("row", *key))
                 with self.gate:
+                    self._ready()
                     if txn.isolation == "repeatable read":
                         self.history.validate(key, txn.snapshot_ts)
                     else:
@@ -157,8 +178,7 @@ class TransactionManager:
 
     def view(self, write=False):
         txn = self.current
-        if self.closed:
-            raise TransactionError("closed database")
+        self._ready()
         if txn is None:
             if write and self.active:
                 raise TransactionError("use a transaction for concurrent table writes")
@@ -211,6 +231,7 @@ class TransactionManager:
         self._check(txn)
         with self.gate:
             try:
+                self._ready()
                 if txn.writing:
                     if txn.point_writes:
                         self._refresh(txn)
@@ -221,7 +242,13 @@ class TransactionManager:
                             txn, Path(txn.version.disk.path), self.live.config.page_size
                         )
                     except BaseException:
-                        self.last_recovery = self.journal.recover()
+                        try:
+                            self.last_recovery = self.journal.recover()
+                        except BaseException:
+                            # Never let another session checkpoint past an incomplete
+                            # undo or open tables while physical recovery is pending.
+                            self.needs_recovery = True
+                            raise
                         raise
                     finally:
                         if txn.state == "COMMITTED":
@@ -232,7 +259,8 @@ class TransactionManager:
                                 txn.transaction_id, self.generation
                             )
                             txn.commit_ts = time.time_ns()
-                        self.live = self.factory(self.path)
+                        if not self.needs_recovery:
+                            self._reopen()
                 txn.state = "COMMITTED"
                 txn.commit_ts = time.time_ns()
             except BaseException:
@@ -247,7 +275,7 @@ class TransactionManager:
         with self.gate:
             txn.state = "ABORTED"
             try:
-                if txn.writing:
+                if txn.writing and not self.needs_recovery:
                     # No private blocks have reached the shared database.
                     txn.last_lsn = self.journal.append("ABORT", txn.transaction_id)
                     self.journal._checkpoint(txn.transaction_id)
