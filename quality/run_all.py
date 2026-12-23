@@ -14,6 +14,8 @@ BENCHMARKS = [
     ("index_structures", ["--balanced"]),
     ("index_structures", ["--stress"]),
     ("query_processing", ["--repeats", "5"]),
+    ("query_processing", ["--orders", "6000", "--repeats", "5"]),
+    ("contention", []),
     ("recovery", []),
     ("distributed", []),
     ("vector_search", []),

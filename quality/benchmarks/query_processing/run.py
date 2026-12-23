@@ -192,7 +192,7 @@ def measure_optimizations(db, results, dataset, options, repeats):
                    db, [(sql, params)], [ref], replace(options, use_indexes=use_indexes), repeats)
 
 
-def plot(results):
+def plot(results, suffix=""):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -213,7 +213,7 @@ def plot(results):
         ax.grid(axis="x", alpha=.2)
     axes.flat[-1].axis("off")
     fig.tight_layout()
-    paths.append(save_figure(fig, "query_processing_runtime"))
+    paths.append(save_figure(fig, "query_processing_runtime" + suffix))
 
     values = results["joins_optimizer"]
     fig, axes = plt.subplots(1, 3, figsize=(15, 5))
@@ -225,7 +225,7 @@ def plot(results):
         ax.set_title(title)
         ax.grid(axis="y", alpha=.2)
     fig.tight_layout()
-    paths.append(save_figure(fig, "query_processing_optimizer"))
+    paths.append(save_figure(fig, "query_processing_optimizer" + suffix))
 
     values = {**results["models_oltp"], **results["tpch"]}
     fig, axes = plt.subplots(1, 3, figsize=(15, 7))
@@ -238,7 +238,7 @@ def plot(results):
         ax.set_title(title)
         ax.grid(axis="x", alpha=.2)
     fig.tight_layout()
-    paths.append(save_figure(fig, "query_processing_models"))
+    paths.append(save_figure(fig, "query_processing_models" + suffix))
 
     root = results["tpch"]["dsm_vectorized_Q3"]["plans"][0]["tree"]["root"]
     nodes, edges, positions = [], [], {}
@@ -280,7 +280,7 @@ def plot(results):
     ax.axis("off")
     ax.set_title("TPC-H Q3 physical query plan — DSM, vectorized")
     fig.tight_layout()
-    paths.append(save_figure(fig, "query_processing_plan"))
+    paths.append(save_figure(fig, "query_processing_plan" + suffix))
     return paths
 
 
@@ -319,8 +319,9 @@ def main():
             for mode in ("vectorized", "materialized"):
                 record(results, "variable_length", f"dsm_{mode}_narrow", db, [(sql, None)], [ref],
                        replace(options, mode=mode), args.repeats)
-        print("saved", save("query_processing", payload))
-        for path in plot(results):
+        suffix = "" if args.orders == 1200 else f"_{args.orders}"
+        print("saved", save("query_processing" + suffix, payload))
+        for path in plot(results, suffix):
             print("saved", path)
 
 

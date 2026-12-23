@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 import shutil
@@ -97,7 +98,7 @@ def summarize(seconds):
             "mean_ms": statistics.mean(seconds) * 1000,
             "stdev_ms": statistics.pstdev(seconds) * 1000,
             "p50_ms": statistics.median(seconds) * 1000,
-            "p95_ms": sorted(seconds)[int(0.95 * len(seconds))] * 1000,
+            "p95_ms": sorted(seconds)[math.ceil(0.95 * len(seconds)) - 1] * 1000,
             "ops_s": 1 / statistics.mean(seconds)}
 
 

@@ -193,3 +193,8 @@ deviation, p50, nearest-rank p95 for these sample sizes, and serial operations
 per second. `measure(fn, repeats=5)` warms once then times five calls.
 A write warm-up is part of the final state of both retail stores. The raw
 measurements and plots are tracked so benchmarks can be reviewed offline.
+
+## Contention, failover and larger queries
+
+* `python quality/benchmarks/contention/run.py` exercises 1, 4 and 8 writers on shared and independent integer keys. Each of six configurations runs one warm-up and five measured rounds of 64 updates against the same database. Report aggregate throughput from round elapsed time. The per-request latency samples include queueing. The script validates indexes, reopen, open file counts, history and lock cleanup. It also measures background TCP elections with one blocked route and a 20 ms tick.
+* `python quality/benchmarks/query_processing/run.py --orders 6000 --repeats 5` repeats the query suite at five times the standard order count. Custom order counts add a suffix to the saved files so both sizes remain available.
