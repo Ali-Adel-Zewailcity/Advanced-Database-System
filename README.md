@@ -25,6 +25,7 @@ index and scan results, prints the revenue plan, commits orders for 20.48 and
 and replaces the leader. The last line should be `Reopen checks passed`.
 
 * [Final technical report](quality/reports/Final-Report.pdf) covers design, timings, limitations, ownership evidence and reproduction.
+* [Results by milestone](quality/reports/README.md) links the report pages to all 12 data files. Run `python quality/check_evidence.py` to check the saved results offline.
 * [Test output](quality/analysis/results/tests.txt), [demo transcript](quality/analysis/results/demo.txt), [raw results](quality/analysis/results/) and [figures](quality/analysis/results/figures/) record the measured runs.
 * [Retail dashboard](applications/README.md#retail-dashboard) starts with `python -m applications.dashboard` at `http://127.0.0.1:8765/`. The default store is temporary.
 * [Retail commands](applications/README.md) cover both stores, sample data and semantic search.
