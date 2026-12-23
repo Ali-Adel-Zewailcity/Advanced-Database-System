@@ -9,6 +9,8 @@ A relational database engine written from scratch in pure Python (no dependencie
 * **Indexes**: persistent B+ Tree and LSM Tree indexes, composite typed keys, indexed-table maintenance, and workload-based selection.
 * **Query processing**: parameterized SQL, object-relational models, batch and materialized operators, cost-based access and join selection, and query-plan visualization.
 * **Relational constraints**: persistent primary keys and foreign keys, enforced through the same table adapters used by SQL, ORM and direct writes.
+* **Transactions** (opt-in): MVCC with read committed, repeatable read and serializable isolation, row and table locks with deadlock detection.
+* **Recovery**: write-ahead log, checkpoints and ARIES crash recovery.
 * **Objects**: page-backed large-object storage with reference counting and optional encryption hooks.
 * **Security hooks**: optional encryption for object contents; applications can supply a vetted authenticated cipher.
 

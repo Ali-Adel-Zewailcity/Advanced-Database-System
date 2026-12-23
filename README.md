@@ -67,12 +67,18 @@ Advanced-Database-System/
 │       │   ├── plan.py                      options, execution plans, metrics and results
 │       │   ├── statements.py                DML and DDL through Database and table adapters
 │       │   └── orm.py                       models, composable expressions and named records
-│       ├── transaction/                     transactions, MVCC visibility, locks, wait-for graph
-│       └── recovery/                        write-ahead log, ARIES recovery, checkpoints, failpoints
+│       ├── transaction/
+│       │   ├── transaction_manager.py       begin, commit, abort, snapshots (state in transaction.py)
+│       │   ├── mvcc.py                      version visibility rules
+│       │   └── lock_manager.py, wait_for_graph.py   S/X/IX locks and deadlock detection
+│       └── recovery/
+│           ├── wal.py, checkpoint.py        write-ahead log and checkpoints
+│           ├── aries.py, undo.py            analysis, redo and undo after a crash
+│           └── failpoints.py                crash injection for tests
 ├── applications/                           components 2 and 3
 │   ├── retail_common/schema.py             shared retail schema and keys
 │   ├── retail_on_coredb/                    Retail Orders app built on our database
-│   └── retail_on_sqlalchemy/                the same app built on SQLAlchemy + SQLite
+│   └── retail_on_sqlalchemy/                the same app built on SQLAlchemy + SQLite (planned)
 └── quality/                                 component 4
     ├── tests/
     │   ├── conftest.py                      shared fixtures (project-local temp files)
@@ -89,9 +95,11 @@ Advanced-Database-System/
     │   │   ├── test_security.py, test_index_benchmark.py
     │   │   ├── test_query_parser.py, test_query_execution.py, test_query_optimizer.py
     │   │   ├── test_constraints.py, test_orm.py, test_tpch.py
-    │   │   ├── transaction, MVCC, lock, deadlock, WAL and crash-recovery tests (Milestone 4)
+    │   │   ├── test_transactions.py, test_transaction_manager.py, test_mvcc_isolation.py
+    │   │   ├── test_lock_manager.py, test_deadlocks.py
+    │   │   ├── test_wal.py, test_crash_recovery.py
     │   │   └── test_milestones_together.py   M1-M4 combined
-    │   └── applications/                    both retail apps return identical results (planned)
+    │   └── applications/test_retail_orders.py   atomic orders on CoreDB
     ├── benchmarks/
     │   ├── harness.py                       timing, project-local temp workspace, result/figure output
     │   ├── replacement_policies/run.py      LRU / CLOCK / LRU-K / 2Q comparison
@@ -100,6 +108,7 @@ Advanced-Database-System/
     │   ├── query_processing/                TPC-H Q1/Q3/Q6, models, joins and optimizer comparisons
     │   │   ├── run.py
     │   │   └── tpch.py
+    │   ├── recovery/run.py                  crash recovery time with and without a checkpoint
     │   └── retail_applications/run.py       our database vs SQLAlchemy + SQLite (planned)
     ├── analysis/results/                    generated: raw data (*.json) and figures/*.png
     └── reports/                             written by hand from the results
@@ -179,8 +188,8 @@ The data generator and query definitions are in `quality/benchmarks/query_proces
 Current query-layer boundaries include immediate primary/foreign-key enforcement with RESTRICT semantics,
 one SQL statement per call, and in-memory blocking operations for sorting and set combination.
 Vectorized execution uses bounded batches and Python expression vectors. Hardware SIMD utilization is unmeasured.
-Multi-row statements use the existing per-row mutation guarantees, with transactional recovery and concurrency
-planned separately. See the [engine reference](engine/README.md) for the supported grammar and API details.
+Without transactions, multi-row statements have per-row guarantees only; with them (see below) each statement is atomic
+and recoverable. See the [engine reference](engine/README.md) for the supported grammar and API details.
 
 #### To understand the code, read it bottom-up so each file only depends on files you have already read:
 1. `config.py` and `errors.py`: basic configuration and errors.
@@ -192,6 +201,8 @@ planned separately. See the [engine reference](engine/README.md) for the support
 7. `api/`: how `Database` and its table adapters tie storage, indexes, objects and constraints together.
 8. `query/lexer.py`, `parser.py`, `ast.py`, then `expressions.py`, `optimizer.py`, `operators.py` and `executor.py`.
    Read `statements.py` and `orm.py` for the two user-facing query paths.
+9. `transaction/` (`mvcc.py`, `lock_manager.py`, `transaction_manager.py`) and `recovery/` (`wal.py`, `aries.py`): transactions and crash recovery.
+10. `api/versioned_table.py` and `api/transactional_table.py`: how versioned tables join the layers above.
 
 #### Transactions
 
@@ -236,7 +247,7 @@ python benchmarks/recovery/run.py                       # crash recovery time wi
   row counts, expression vector calls and complete execution plan trees in `query_processing.json`.
 
 ### Real-Life Applications
-**Retail Orders and Product Search** is the application that exercises the engine on realistic data. It is built twice on the same
+**Retail Orders and Product Search** is the application that exercises the engine on realistic data. It is designed to be built twice on the same
 12-table schema (customers, sales_orders, sales_order_items, returns, return_items, product_categories, products, inventory_stock,
 suppliers, supplier_products, purchase_orders, purchase_order_items), the same seeded data and the same workloads, so the two
 versions can be compared directly:
@@ -244,13 +255,12 @@ versions can be compared directly:
 * `applications/retail_on_coredb/`: the app on our database.
 * `applications/retail_on_sqlalchemy/`: the app on SQLAlchemy over SQLite.
 
-It demonstrates transactional purchases (create an order and update inventory together), sales report joins (revenue by product
-category and date range), product lookup and range queries, product-image object storage, vector search over embeddings, and
-partitioning by customer or region. To understand it, start from the schema in `retail_common/`, read one app, then compare it with
-the other; each app's own README will give its run command when the app is added.
+**Implemented now:** the transactional purchase flow in `applications/retail_on_coredb/`. It creates an order with its lines and
+decrements inventory in one transaction, on the five tables it needs (customers, products, sales_orders, sales_order_items,
+inventory_stock) with their primary and foreign keys. Its [README](applications/retail_on_coredb/README.md) shows how to run it.
 
-The CoreDB retail order flow is implemented in `applications/retail_on_coredb/`.
-It creates an order and order lines and decrements inventory in one transaction.
+**Planned:** the other seven tables, the data generator and workloads, the SQLAlchemy version, sales reports, product search,
+product images, vector search over embeddings, and partitioning by customer or region.
 
 ## How to contribute
 

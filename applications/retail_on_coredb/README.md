@@ -2,9 +2,21 @@
 
 This example uses the CoreDB transaction-enabled engine to place an order atomically.
 
-```powershell
-$env:PYTHONPATH="engine/src"
-py -3 -c "from applications.retail_on_coredb import place_order"
+From the repository root, save this as `demo.py` and run it with `$env:PYTHONPATH="engine/src;."; python demo.py`
+(PowerShell) or `PYTHONPATH=engine/src:. python demo.py`:
+
+```python
+from coredb import Config, Database
+from applications.retail_common.schema import create_retail_schema
+from applications.retail_on_coredb import place_order
+
+with Database("retail-demo.db", Config(transactions=True)) as db:
+    create_retail_schema(db)
+    db.execute("INSERT INTO customers VALUES (1, 'Ada')")
+    db.execute("INSERT INTO products VALUES (1, 'Widget', 12.50)")
+    db.execute("INSERT INTO inventory_stock VALUES (1, 1, 10)")
+    print("order", place_order(db, 1, [(1, 3)]))                      # customer 1 buys 3 of product 1
+    print(db.execute("SELECT quantity_available FROM inventory_stock").rows)   # [(7,)]
 ```
 
 The flow creates the order, all order lines, and inventory decrements in one transaction.
