@@ -46,6 +46,37 @@ def bench(tmp, backend):
         outputs["stock"] = shop.stock(1)
         outputs["orders"] = shop.run("SELECT COUNT(*) FROM sales_orders")[0][0]
         assert outputs["orders"] == 30
+        # Keep the 30-sale comparison intact. Use a separate seeded fixture
+        # for end-to-end fulfillment and partial receipts, including warm-up.
+    with backend(tmp / f"{backend.__module__}0.db") as shop:
+
+        def reverse():
+            order, _ = shop.place(1, [(1, 1)], EPOCH)
+            shop.fulfill(order, "ship", EPOCH)
+            shop.fulfill(order, "deliver", EPOCH)
+            key, amount = shop.request_return(order, [(1, 1)], now=EPOCH)
+            shop.resolve(key, "approve", EPOCH)
+            shop.resolve(key, "complete", EPOCH)
+            return amount
+
+        def supply():
+            order, _ = shop.procure(1, [(2, 3)], EPOCH)
+            shop.receive(order, [(2, 1)], EPOCH)
+            shop.receive(order, [(2, 2)], EPOCH)
+
+        result["return"] = measure(reverse)
+        result["restock"] = measure(supply)
+        outputs["stock_after_returns"] = shop.stock(1)
+        outputs["stock_after_supply"] = shop.stock(2)
+        outputs["refunds"] = [
+            str(round(float(row[0]), 2))
+            for row in shop.run(
+                "SELECT refund_amount FROM returns WHERE status='completed' ORDER BY id"
+            )
+        ]
+        assert outputs["refunds"] == ["6.37"] * 6
+        assert outputs["stock_after_returns"] == (100, 0)
+        assert outputs["stock_after_supply"] == (118, 0)
     return result, outputs
 
 

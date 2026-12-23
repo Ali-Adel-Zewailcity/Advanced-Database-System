@@ -209,3 +209,13 @@ in [the raw data](../analysis/results/ivf_tuning.json). Averages can hide a
 miss on one query. The build and query measurements use five passes after
 warm-up. The initial 4,096-record encoding is a single setup workload
 with its wall-clock duration recorded separately.
+
+The retail runner uses a second seeded fixture for returns and restocking.
+Each return timing covers a fresh sale, shipment, delivery, return request,
+approval and completion. Each restock timing covers one supplier order and
+two receipts. Gross sales on the original 30 orders remain comparable.
+
+Run `python quality/check_evidence.py` to validate the committed files
+offline. This recomputes the recorded latency summaries and per-prompt
+recall, checks saved row counts and recovery outcomes, and checks the
+test and demo transcripts. It does not re-execute the benchmarks.
